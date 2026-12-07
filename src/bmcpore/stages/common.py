@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
+
 from bmcpore.config import RegimeConfig
 
 
@@ -62,6 +64,18 @@ def write_json(path: Path, data: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     try:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_csv(path: Path, df: pd.DataFrame, index: bool = True) -> None:
+    """Write ``df`` as CSV atomically (temp file, then rename). NaN is written as an empty cell."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        df.to_csv(tmp, index=index)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)

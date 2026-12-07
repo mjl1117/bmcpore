@@ -35,10 +35,11 @@ HOMOLOGS = [
 ]
 
 
-def make_cfg(length=30, cluster="UniRef50_P0A1C7", aligner=None, fallback=False, super5=5000):
+def make_cfg(length=30, cluster="UniRef50_P0A1C7", aligner=None, fallback=False, super5=5000, min_sequences=100):
     base = load_config(CONFIGS / "pdua.yaml")
     return dataclasses.replace(
         base,
+        conservation=dataclasses.replace(base.conservation, min_sequences=min_sequences),
         protein=dataclasses.replace(base.protein, length=length, uniref_cluster=cluster),
         alignment=AlignmentCfg(aligner, fallback, super5),
     )
@@ -46,8 +47,8 @@ def make_cfg(length=30, cluster="UniRef50_P0A1C7", aligner=None, fallback=False,
 
 # ── registry and the io argument ──────────────────────────────────────────────
 
-def test_registry_lists_stages_01_and_02_in_order_and_each_is_callable():
-    assert list(STAGES) == ["01_fetch_homologs", "02_align"]
+def test_registry_lists_stages_in_order_and_each_is_callable():
+    assert list(STAGES) == ["01_fetch_homologs", "02_align", "03_conservation", "04_select_targets"]
     assert STAGES["01_fetch_homologs"] is s01.run
     assert STAGES["02_align"] is s02.run
 
@@ -720,3 +721,31 @@ def test_real_stage_01_fetches_pdua_and_its_cluster(tmp_path):
     assert m["query"] == "(uniref_cluster_50:UniRef50_P0A1C7) NOT (accession:P0A1C7)"
     assert m["n_raw_hits"] >= m["n_kept_homologs"] > 0
     assert s01.run(cfg, StageIO(tmp_path)).skipped is True
+
+
+# ── stage 01: a gutted homolog set is flagged loudly, never refused (rulings 43/46) ──
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_s01_warns_loudly_when_the_set_is_below_min_sequences_but_still_writes(fetch, tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger=s01.__name__):
+        res = s01.run(make_cfg(min_sequences=100), StageIO(tmp_path))
+    assert res.skipped is False and (tmp_path / "homologs.fasta").exists()
+    msgs = _warnings(caplog)
+    assert len(msgs) == 1 and "3 sequences" in msgs[0] and "min_sequences" in msgs[0] and "100" in msgs[0]
+    assert res.meta["below_min_sequences"] is True and res.meta["min_sequences"] == 100
+    assert _meta01(tmp_path)["below_min_sequences"] is True
+
+
+def test_s01_does_not_warn_when_the_set_meets_min_sequences(fetch, tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger=s01.__name__):
+        res = s01.run(make_cfg(min_sequences=3), StageIO(tmp_path))  # reference + 2 homologs == 3
+    assert _warnings(caplog) == [] and res.meta["below_min_sequences"] is False
+
+
+def test_s01_committed_file_below_min_sequences_also_warns(fetch, committed, tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger=s01.__name__):
+        res = s01.run(make_cfg(min_sequences=100), StageIO(tmp_path / "out", from_file=committed))
+    assert len(_warnings(caplog)) == 1 and res.meta["below_min_sequences"] is True
