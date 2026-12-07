@@ -239,3 +239,51 @@ def test_unterminated_quote_error_names_line_where_quote_opened(tmp_path):
     assert str(p) in msg
     assert "starting at line 3" in msg
     assert "unterminated quote" in msg
+
+
+def test_stray_quote_error_is_single_record_and_does_not_advise_deleting_later_rows(tmp_path):
+    p = tmp_path / "c.csv"
+    bad = '38,"ab"c,z,1.0,A\n'  # strict-mode stray quote: damage is this one row only
+    p.write_text(HEADER + GOOD37 + bad + GOOD39)
+    with pytest.raises(CheckpointError) as exc:
+        RowCheckpoint(p, KEYS, FIELDS).done_keys()
+    msg = str(exc.value)
+    assert str(p) in msg
+    assert "line 3" in msg
+    assert "swallowed" not in msg
+    assert "unterminated" not in msg
+    assert "all lines after" not in msg
+    assert "that line alone" in msg
+    # repairing only the named line leaves the intact later rows readable
+    p.write_text(HEADER + GOOD37 + "38,G,B,1.0,A\n" + GOOD39)
+    assert RowCheckpoint(p, KEYS, FIELDS).done_keys() == {(37, "A"), (38, "B"), (39, "C")}
+
+
+def _open_quote_lineno(tmp_path, data: bytes) -> str:
+    p = tmp_path / "c.csv"
+    p.write_bytes(data)
+    with pytest.raises(CheckpointError) as exc:
+        RowCheckpoint(p, KEYS, FIELDS).done_keys()
+    return str(exc.value)
+
+
+def test_start_line_correct_with_crlf_endings_and_embedded_crlf(tmp_path):
+    data = (
+        b"residue_num,wt_aa,mut_aa,ddg,chain\r\n"  # line 1
+        b"37,G,A,1.5,A\r\n"  # line 2
+        b'38,"a\r\nb",C,1.0,A\r\n'  # lines 3-4: one record with an embedded CRLF
+        b'39,G,D,1.0,"A\r\n'  # line 5: quote opens here
+        b"40,G,E,1.0,A\r\n"  # line 6
+    )
+    assert "starting at line 5" in _open_quote_lineno(tmp_path, data)
+
+
+def test_start_line_correct_after_earlier_multiline_record(tmp_path):
+    data = (
+        HEADER  # line 1
+        + GOOD37  # line 2
+        + '38,"a\nb\nc",C,1.0,A\n'  # lines 3-5: one valid record spanning three lines
+        + '39,G,D,1.0,"A\n'  # line 6: quote opens here
+        + "40,G,E,1.0,A\n"  # line 7
+    ).encode()
+    assert "starting at line 6" in _open_quote_lineno(tmp_path, data)

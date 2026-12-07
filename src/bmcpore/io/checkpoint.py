@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
+# csv.Error text for a quoted field still open at EOF (strict mode); every other csv.Error is treated as single-record.
+_END_OF_DATA = "unexpected end of data"
+
+
 class CheckpointError(ValueError):
     """A checkpoint file has a malformed header or row.
 
@@ -90,10 +94,18 @@ class RowCheckpoint:
             except StopIteration:
                 break
             except csv.Error as exc:
+                if _END_OF_DATA in str(exc):
+                    # An open quote swallows everything to EOF, so the tail cannot be
+                    # told apart from corruption: only here is "delete from N" true.
+                    raise CheckpointError(
+                        f"{self.path}: line {reader.line_num}: invalid CSV ({exc}); the record starting at line "
+                        f"{start} has an unterminated quote that swallowed everything after it. Repair by fixing "
+                        f"or deleting line {start} and all lines after it, then resume."
+                    ) from exc
+                # Any other csv error (e.g. a stray quote) is local to one record; later rows are intact.
                 raise CheckpointError(
-                    f"{self.path}: line {reader.line_num}: invalid CSV ({exc}); the record starting at line {start} "
-                    f"has an unterminated quote that swallowed everything after it. Repair by fixing or deleting "
-                    f"line {start} and all lines after it, then resume."
+                    f"{self.path}: line {reader.line_num}: invalid CSV ({exc}) in the record starting at line "
+                    f"{start}. Later rows are not affected: repair that line alone, then resume."
                 ) from exc
             if not records:
                 if rec != self.fieldnames:
