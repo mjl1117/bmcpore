@@ -1,0 +1,46 @@
+"""Pipeline stages and the ``STAGES`` registry.
+
+Stage interface (every stage follows it; Task 7's CLI relies on it)
+-------------------------------------------------------------------
+Each stage module defines ``STAGE`` (its registry key, e.g. ``"02_align"``) and::
+
+    def run(cfg: RegimeConfig, io: StageIO) -> StageResult
+
+* ``cfg`` is the loaded regime config. ``io`` is a :class:`StageIO`: ``out_dir``
+  (default ``out/<regime>``), ``force`` and ``dry_run``. ``--force`` and
+  ``--dry-run`` are *stage-level* behaviour reached through ``io``, so a stage
+  is the only thing that knows its own inputs, outputs and manifest; the CLI
+  just builds a ``StageIO`` and calls ``run``.
+* Fresh output is a no-op: the stage checks ``is_current()`` and returns
+  ``StageResult(skipped=True, outputs=[existing paths])``. ``force`` skips that check.
+* ``dry_run`` writes nothing and starts no network request or aligner. It
+  returns ``skipped=True`` when the output is current, otherwise
+  ``skipped=False``; in both cases ``meta`` carries ``dry_run=True`` and
+  ``would_run``. Invariant: ``StageResult.outputs`` lists only files that exist,
+  so a dry run that would write returns ``outputs=[]`` and puts the planned
+  paths in ``meta["would_write"]``.
+* The manifest is written last and is the commit marker: a stage deletes the
+  old manifest before replacing outputs, so a crash never leaves a manifest
+  vouching for different bytes.
+
+Adding a stage
+--------------
+Append one import and one entry below, keeping pipeline order. Nothing else here changes.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from bmcpore.config import RegimeConfig, StageResult
+from bmcpore.stages import s01_fetch_homologs, s02_align
+from bmcpore.stages.common import StageIO, invalidate, manifest_path_for
+
+StageFn = Callable[[RegimeConfig, StageIO], StageResult]
+
+STAGES: dict[str, StageFn] = {
+    s01_fetch_homologs.STAGE: s01_fetch_homologs.run,
+    s02_align.STAGE: s02_align.run,
+    # append new stages here, in pipeline order
+}
+
+__all__ = ["STAGES", "StageFn", "StageIO", "invalidate", "manifest_path_for"]

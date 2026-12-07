@@ -1,0 +1,446 @@
+"""Stages 01-02 and the stage registry/interface.
+
+Stage collaborators (network fetch, aligner) are replaced in the stage module's
+namespace so these tests are offline; the network-marked test at the bottom runs
+stage 01 against the real service.
+"""
+import dataclasses
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from bmcpore import stages
+from bmcpore.align import AlignerUnavailable, AlignmentError, ReferenceNotFound, find_reference_row
+from bmcpore.config import AlignmentCfg, StageResult, load_config
+from bmcpore.fasta import read_fasta, write_fasta
+from bmcpore.io import is_current, write_manifest
+from bmcpore.stages import STAGES, StageIO, manifest_path_for
+from bmcpore.stages import s01_fetch_homologs as s01
+from bmcpore.stages import s02_align as s02
+from bmcpore.uniprot import FetchError
+
+from .conftest import CONFIGS
+
+REF_HEADER = "sp|P0A1C7|PDUA_SALTY Shell protein"
+REF_SEQ = "MQQEALGMVETKGLTAAIEAADAMVKSANV"  # 30 aa; the window is int(18.0)..int(48.0)
+HOMOLOGS = [
+    ("tr|A0A111|A0A111_X one", "MQQEALGMVETKGLTAAIEAADAMVKSANVMLV"),
+    ("tr|A0A222|A0A222_X two", "MNQEALGMVETRGLTAAIEAADAMVKSAN"),
+    ("tr|A0A333|A0A333_X too short", "MQQEAL"),
+    ("tr|A0A444|A0A444_X dup of one", "MQQEALGMVETKGLTAAIEAADAMVKSANVMLV"),
+]
+
+
+def make_cfg(length=30, cluster="UniRef50_P0A1C7", aligner=None, fallback=False, super5=1000):
+    base = load_config(CONFIGS / "pdua.yaml")
+    return dataclasses.replace(
+        base,
+        protein=dataclasses.replace(base.protein, length=length, uniref_cluster=cluster),
+        alignment=AlignmentCfg(aligner, fallback, super5),
+    )
+
+
+# ── registry and the io argument ──────────────────────────────────────────────
+
+def test_registry_lists_stages_01_and_02_in_order_and_each_is_callable():
+    assert list(STAGES) == ["01_fetch_homologs", "02_align"]
+    assert STAGES["01_fetch_homologs"] is s01.run
+    assert STAGES["02_align"] is s02.run
+
+
+def test_registry_keys_match_each_stage_modules_own_name():
+    assert s01.STAGE == "01_fetch_homologs" and s02.STAGE == "02_align"
+    assert list(STAGES) == sorted(STAGES), "STAGES must stay in pipeline order (append only)"
+
+
+def test_stageio_for_regime_defaults_to_out_slash_regime():
+    io = StageIO.for_regime(make_cfg())
+    assert io.out_dir == Path("out") / "pdua"
+    assert io.force is False and io.dry_run is False
+
+
+def test_stageio_is_frozen():
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        StageIO(out_dir=Path("x")).force = True
+
+
+def test_manifest_path_for_matches_the_path_write_manifest_uses(tmp_path):
+    out = tmp_path / "o.fasta"
+    out.write_text("x")
+    assert write_manifest(out, [], {}, {}) == manifest_path_for(out)
+
+
+# ── stage 01 ──────────────────────────────────────────────────────────────────
+
+class FakeFetch:
+    def __init__(self, ref=(REF_HEADER, REF_SEQ), members=HOMOLOGS, exc=None):
+        self.ref, self.members, self.exc = ref, list(members), exc
+        self.ref_calls, self.member_calls = [], []
+
+    def fetch_reference(self, accession):
+        self.ref_calls.append(accession)
+        if self.exc:
+            raise self.exc
+        return self.ref
+
+    def fetch_cluster_members(self, cluster_id, exclude, max_seqs):
+        self.member_calls.append((cluster_id, exclude, max_seqs))
+        return list(self.members)
+
+
+@pytest.fixture
+def fetch(monkeypatch):
+    f = FakeFetch()
+    monkeypatch.setattr(s01, "fetch_reference", f.fetch_reference)
+    monkeypatch.setattr(s01, "fetch_cluster_members", f.fetch_cluster_members)
+    return f
+
+
+def test_s01_writes_reference_first_then_filtered_deduped_homologs(fetch, tmp_path):
+    res = s01.run(make_cfg(), StageIO(tmp_path))
+    out = tmp_path / "homologs.fasta"
+    assert isinstance(res, StageResult) and res.stage == "01_fetch_homologs"
+    assert res.outputs == [out] and res.skipped is False
+    recs = read_fasta(out)
+    assert recs[0] == (REF_HEADER, REF_SEQ)
+    assert [h for h, _ in recs[1:]] == ["tr|A0A111|A0A111_X one", "tr|A0A222|A0A222_X two"]
+    assert res.meta["n_fetched"] == 4 and res.meta["n_kept"] == 2
+    assert manifest_path_for(out).exists()
+    assert fetch.member_calls == [("UniRef50_P0A1C7", "P0A1C7", None)]
+
+
+def test_s01_second_run_is_a_no_op_and_does_not_touch_the_network(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    before = (tmp_path / "homologs.fasta").read_bytes()
+    res = s01.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is True and res.outputs == [tmp_path / "homologs.fasta"]
+    assert len(fetch.ref_calls) == 1 and len(fetch.member_calls) == 1
+    assert (tmp_path / "homologs.fasta").read_bytes() == before
+
+
+def test_s01_force_refetches_even_when_current(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    res = s01.run(make_cfg(), StageIO(tmp_path, force=True))
+    assert res.skipped is False and len(fetch.ref_calls) == 2
+
+
+def test_s01_changed_cluster_in_config_refetches(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    res = s01.run(make_cfg(cluster="UniRef90_P0A1C7"), StageIO(tmp_path))
+    assert res.skipped is False and len(fetch.ref_calls) == 2
+
+
+def test_s01_dry_run_fetches_and_writes_nothing(fetch, tmp_path):
+    res = s01.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert fetch.ref_calls == [] and fetch.member_calls == []
+    assert list(tmp_path.iterdir()) == []
+    assert res.skipped is False and res.outputs == []
+    assert res.meta["dry_run"] is True and res.meta["would_run"] is True
+    assert res.meta["would_write"] == [str(tmp_path / "homologs.fasta")]
+
+
+def test_s01_dry_run_on_a_current_stage_reports_skipped(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    res = s01.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is True and res.meta["would_run"] is False
+    assert res.outputs == [tmp_path / "homologs.fasta"]
+
+
+def test_s01_dry_run_with_force_says_it_would_run(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    res = s01.run(make_cfg(), StageIO(tmp_path, force=True, dry_run=True))
+    assert res.skipped is False and res.meta["would_run"] is True
+    assert len(fetch.ref_calls) == 1
+
+
+def test_s01_reference_length_mismatch_fails_and_writes_nothing(fetch, tmp_path):
+    with pytest.raises(FetchError, match="94.*30"):
+        s01.run(make_cfg(length=94), StageIO(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_s01_fetch_failure_leaves_no_output(fetch, tmp_path):
+    fetch.exc = FetchError("UniProt entry P0A1C7: HTTP 503")
+    with pytest.raises(FetchError, match="503"):
+        s01.run(make_cfg(), StageIO(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_s01_failed_forced_refetch_keeps_the_previous_valid_output(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    fetch.exc = FetchError("down")
+    with pytest.raises(FetchError):
+        s01.run(make_cfg(), StageIO(tmp_path, force=True))
+    assert s01.run(make_cfg(), StageIO(tmp_path)).skipped is True
+
+
+def test_s01_null_cluster_is_a_clear_error(fetch, tmp_path):
+    with pytest.raises(ValueError, match="uniref_cluster"):
+        s01.run(make_cfg(cluster=None), StageIO(tmp_path))
+
+
+def test_s01_creates_the_output_directory(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path / "out" / "pdua"))
+    assert (tmp_path / "out" / "pdua" / "homologs.fasta").exists()
+
+
+def test_s01_crash_before_the_manifest_cannot_leave_a_stale_manifest_claiming_currency(
+    fetch, tmp_path, monkeypatch
+):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    fetch.members = [("tr|A0A999|A0A999_X new", "MQQEALGMVETKGLTAAIEAADAMVKSANVMLVK")]
+
+    def boom(*a, **k):
+        raise RuntimeError("crash before manifest")
+
+    monkeypatch.setattr(s01, "write_manifest", boom)
+    with pytest.raises(RuntimeError):
+        s01.run(make_cfg(), StageIO(tmp_path, force=True))
+    out = tmp_path / "homologs.fasta"
+    assert "A0A999" in out.read_text()  # new content really was written...
+    params = {"uniprot": "P0A1C7", "uniref_cluster": "UniRef50_P0A1C7", "max_seqs": None,
+              "reference_length": 30, "len_low": 0.6, "len_high": 1.6}
+    assert is_current(out, [], params, {}) is False  # ...and the old manifest no longer vouches for it
+
+
+# ── stage 02 ──────────────────────────────────────────────────────────────────
+
+class FakeAlign:
+    """Replaces s02.align: pads rows, puts the reference LAST, reports a chosen version."""
+
+    def __init__(self):
+        self.calls = 0
+        self.version = "muscle 5.3.osxarm64 []"
+        self.fallback = False
+        self.transform = None
+
+    def __call__(self, records, aligner, workdir, allow_fallback, super5_above=1000):
+        self.calls += 1
+        width = max(len(s) for _, s in records)
+        rows = [(h, s + "-" * (width - len(s))) for h, s in records]
+        rows = rows[1:] + rows[:1]
+        if self.transform:
+            rows = self.transform(rows)
+        meta = {"aligner": "biopython-pairwise" if self.fallback else "muscle",
+                "aligner_version": self.version, "fallback_used": self.fallback,
+                "mode": "align", "n_sequences": len(rows), "alignment_length": width}
+        if self.version == "unknown":
+            meta["aligner_version_warning"] = "could not read the version of muscle"
+        if self.fallback:
+            meta["fallback_reason"] = "no aligner on PATH"
+        return rows, meta
+
+
+@pytest.fixture
+def aln(monkeypatch):
+    f = FakeAlign()
+    monkeypatch.setattr(s02, "align", f)
+    monkeypatch.setattr(s02, "detect_aligner", lambda prefs: "muscle")
+    monkeypatch.setattr(s02, "aligner_version", lambda name: f.version)
+    return f
+
+
+@pytest.fixture
+def homologs(tmp_path):
+    write_fasta(tmp_path / "homologs.fasta", [(REF_HEADER, REF_SEQ), *HOMOLOGS[:2]])
+    return tmp_path / "homologs.fasta"
+
+
+def test_s02_writes_alignment_meta_and_manifest_and_finds_the_moved_reference(aln, homologs, tmp_path):
+    res = s02.run(make_cfg(), StageIO(tmp_path))
+    out, meta_path = tmp_path / "aligned.fasta", tmp_path / "align_meta.json"
+    assert res.stage == "02_align" and res.skipped is False and res.outputs == [out, meta_path]
+    meta = json.loads(meta_path.read_text())
+    assert meta["fallback_used"] is False
+    assert meta["aligner"] == "muscle" and meta["aligner_version"] == "muscle 5.3.osxarm64 []"
+    assert meta["reference"] == "P0A1C7"
+    assert meta["reference_row"] == 2 == find_reference_row(read_fasta(out), "P0A1C7")
+    assert manifest_path_for(out).exists()
+    assert res.meta["fallback_used"] is False
+
+
+def test_s02_second_run_is_a_no_op(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    res = s02.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is True and aln.calls == 1
+    assert res.outputs == [tmp_path / "aligned.fasta", tmp_path / "align_meta.json"]
+    assert res.meta["fallback_used"] is False  # carried even when the stage no-ops
+
+
+def test_s02_rerun_when_homologs_content_changes(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    write_fasta(homologs, [(REF_HEADER, REF_SEQ), HOMOLOGS[0]])
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False and aln.calls == 2
+
+
+def test_s02_rerun_when_aligner_version_changes(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    aln.version = "muscle 5.4.osxarm64 []"
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False and aln.calls == 2
+
+
+def test_s02_rerun_when_fallback_permission_changes(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    assert s02.run(make_cfg(fallback=True), StageIO(tmp_path)).skipped is False
+
+
+def test_s02_unknown_aligner_version_is_never_treated_as_current(aln, homologs, tmp_path):
+    """'unknown' == 'unknown' would make every later run look fresh whatever binary is installed."""
+    aln.version = "unknown"
+    first = s02.run(make_cfg(), StageIO(tmp_path))
+    assert first.meta["aligner_version"] == "unknown"
+    assert "aligner_version_warning" in first.meta
+    tools = json.loads(manifest_path_for(tmp_path / "aligned.fasta").read_text())["tools"]
+    assert tools["aligner_version"] == "unknown"
+    # the manifest on its own WOULD call this current: only the stage's guard forces the rerun
+    params = {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 1000, "reference": "P0A1C7"}
+    assert is_current(tmp_path / "aligned.fasta", [homologs], params, tools) is True
+    second = s02.run(make_cfg(), StageIO(tmp_path))
+    assert second.skipped is False and aln.calls == 2
+    assert "version" in second.meta["rerun_reason"]
+
+
+def test_s02_known_version_after_unknown_reruns_and_then_settles(aln, homologs, tmp_path):
+    aln.version = "unknown"
+    s02.run(make_cfg(), StageIO(tmp_path))
+    aln.version = "muscle 5.3.osxarm64 []"
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is True
+
+
+def test_s02_missing_sidecar_meta_forces_a_rerun(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    (tmp_path / "align_meta.json").unlink()
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    assert (tmp_path / "align_meta.json").exists()
+
+
+def test_s02_sidecar_without_fallback_used_forces_a_rerun(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    p = tmp_path / "align_meta.json"
+    d = json.loads(p.read_text())
+    del d["fallback_used"]
+    p.write_text(json.dumps(d))
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    assert json.loads(p.read_text())["fallback_used"] is False
+
+
+def test_s02_force_reruns(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    assert s02.run(make_cfg(), StageIO(tmp_path, force=True)).skipped is False and aln.calls == 2
+
+
+def test_s02_dry_run_runs_nothing_and_writes_nothing(aln, homologs, tmp_path):
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert aln.calls == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["homologs.fasta"]
+    assert res.meta["dry_run"] is True and res.meta["would_run"] is True and res.outputs == []
+
+
+def test_s02_dry_run_on_current_stage_reports_skipped(aln, homologs, tmp_path):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is True and res.meta["would_run"] is False and aln.calls == 1
+
+
+def test_s02_dry_run_without_input_says_so_instead_of_crashing(aln, tmp_path):
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.meta["would_run"] is False and "01_fetch_homologs" in res.meta["blocked_by"]
+
+
+def test_s02_missing_input_names_stage_01(aln, tmp_path):
+    with pytest.raises(FileNotFoundError, match="01_fetch_homologs"):
+        s02.run(make_cfg(), StageIO(tmp_path))
+
+
+def test_s02_no_aligner_and_fallback_not_allowed_raises_and_writes_nothing(homologs, tmp_path, monkeypatch):
+    monkeypatch.setattr(s02, "detect_aligner", lambda prefs: None)
+    with pytest.raises(AlignerUnavailable, match="allow_pairwise_fallback"):
+        s02.run(make_cfg(), StageIO(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["homologs.fasta"]
+
+
+def test_s02_fallback_opt_in_stamps_the_flag_into_every_artifact(homologs, tmp_path, monkeypatch):
+    """Real fallback, no fake: opt in, and the flag must reach meta, sidecar and manifest."""
+    monkeypatch.setattr(s02, "detect_aligner", lambda prefs: None)
+    monkeypatch.setattr("bmcpore.align.detect_aligner", lambda prefs: None)
+    res = s02.run(make_cfg(fallback=True), StageIO(tmp_path))
+    assert res.meta["fallback_used"] is True
+    side = s02.load_align_meta(tmp_path / "align_meta.json")
+    assert side["fallback_used"] is True and side["aligner"] == "biopython-pairwise"
+    tools = json.loads(manifest_path_for(tmp_path / "aligned.fasta").read_text())["tools"]
+    assert tools["aligner"] == "biopython-pairwise"
+    again = s02.run(make_cfg(fallback=True), StageIO(tmp_path))
+    assert again.skipped is True and again.meta["fallback_used"] is True
+
+
+def test_s02_reference_missing_from_alignment_fails_before_writing(aln, homologs, tmp_path):
+    aln.transform = lambda rows: [(h.replace("|P0A1C7|", "|Q00000|"), s) for h, s in rows]
+    with pytest.raises(ReferenceNotFound):
+        s02.run(make_cfg(), StageIO(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["homologs.fasta"]
+
+
+def test_s02_reference_with_wrong_length_fails_before_writing(aln, homologs, tmp_path):
+    with pytest.raises(AlignmentError, match="94.*30"):
+        s02.run(make_cfg(length=94), StageIO(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["homologs.fasta"]
+
+
+def test_s02_unreadable_aligner_version_does_not_abort_the_stage(aln, homologs, tmp_path):
+    aln.version = "unknown"
+    res = s02.run(make_cfg(), StageIO(tmp_path))
+    assert (tmp_path / "aligned.fasta").exists() and res.skipped is False
+
+
+def test_s02_crash_before_the_manifest_cannot_leave_a_stale_manifest(aln, homologs, tmp_path, monkeypatch):
+    s02.run(make_cfg(), StageIO(tmp_path))
+    real = s02.write_manifest
+
+    def boom(*a, **k):
+        raise RuntimeError("crash before manifest")
+
+    monkeypatch.setattr(s02, "write_manifest", boom)
+    with pytest.raises(RuntimeError):
+        s02.run(make_cfg(), StageIO(tmp_path, force=True))
+    monkeypatch.setattr(s02, "write_manifest", real)
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False
+
+
+def test_load_align_meta_rejects_missing_or_non_bool_fallback_flag(tmp_path):
+    p = tmp_path / "align_meta.json"
+    p.write_text(json.dumps({"aligner": "muscle"}))
+    with pytest.raises(ValueError, match="fallback_used"):
+        s02.load_align_meta(p)
+    p.write_text(json.dumps({"aligner": "muscle", "fallback_used": "false"}))
+    with pytest.raises(ValueError, match="fallback_used"):
+        s02.load_align_meta(p)
+    p.write_text(json.dumps({"aligner": "muscle", "fallback_used": False}))
+    assert s02.load_align_meta(p)["fallback_used"] is False
+
+
+# ── end to end with the real aligner (skips visibly when absent) ──────────────
+
+@pytest.mark.skipif(shutil.which("muscle") is None, reason="muscle not on PATH")
+def test_real_muscle_through_stage_02(homologs, tmp_path):
+    res = s02.run(make_cfg(), StageIO(tmp_path))
+    assert res.meta["fallback_used"] is False and res.meta["aligner_version"].lower().startswith("muscle 5")
+    aligned = read_fasta(tmp_path / "aligned.fasta")
+    row = find_reference_row(aligned, "P0A1C7")
+    assert aligned[row][1].replace("-", "") == REF_SEQ
+    assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is True
+
+
+# ── network ───────────────────────────────────────────────────────────────────
+
+@pytest.mark.network
+def test_real_stage_01_fetches_pdua_and_its_cluster(tmp_path):
+    cfg = load_config(CONFIGS / "pdua.yaml")
+    res = s01.run(cfg, StageIO(tmp_path))
+    recs = read_fasta(tmp_path / "homologs.fasta")
+    assert "P0A1C7" in recs[0][0].split()[0].split("|") and len(recs[0][1]) == 94
+    assert len(recs) > 10 and res.meta["n_kept"] == len(recs) - 1
+    assert all("|P0A1C7|" not in h for h, _ in recs[1:])
+    assert s01.run(cfg, StageIO(tmp_path)).skipped is True
