@@ -12,7 +12,7 @@ MINIMAL = {
     "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "uniref_divergence_identity": 0.9, "length": 10},
     "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6, "back_mutations": []},
     "pore_positions": [1, 2],
-    "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 1000},
+    "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 5000},
     "conservation": {"gap_threshold": 0.5},
     "targets": {"selection": "quantile", "quantile": 0.5, "max_admitted_fraction": 0.1},
     "rosetta": {"score_function": "ref2015", "repack_radius": 8.0},
@@ -178,3 +178,17 @@ def test_int_accepted_for_float_field(tmp_path):
 def test_null_allowed_for_optional_scalars(tmp_path):
     c = load_config(_write(tmp_path, _mut(MINIMAL, "protein", "uniref_cluster", None)))
     assert c.protein.uniref_cluster is None
+
+
+def test_omitting_super5_above_resolves_to_5000_not_the_approximate_algorithm_trap(tmp_path):
+    """1000 silently switched the 1,082-sequence set to MUSCLE's approximate -super5."""
+    data = {**MINIMAL, "alignment": {"aligner": None, "allow_pairwise_fallback": False}}
+    assert "super5_above" not in data["alignment"]
+    assert load_config(_write(tmp_path, data)).alignment.super5_above == 5000
+
+
+def test_alignment_cfg_default_matches_the_shipped_configs():
+    from bmcpore.config import AlignmentCfg
+
+    assert AlignmentCfg(None, False).super5_above == 5000
+    assert load_config(CONFIGS / "pdua.yaml").alignment.super5_above == 5000

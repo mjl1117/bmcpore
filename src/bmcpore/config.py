@@ -39,11 +39,17 @@ class StructureCfg:
     back_mutations: list[BackMutationCfg] = field(default_factory=list)
 
 
+# Above this many sequences MUSCLE 5 switches from the accurate `-align` (PPP) to the approximate
+# `-super5`. It must exceed the committed 1,082-sequence PduA set: at 1000 that set silently got
+# `-super5` and a different, plausible-looking alignment (215 columns instead of 226).
+DEFAULT_SUPER5_ABOVE = 5000
+
+
 @dataclass(frozen=True)
 class AlignmentCfg:
     aligner: str | None
     allow_pairwise_fallback: bool
-    super5_above: int = 1000
+    super5_above: int = DEFAULT_SUPER5_ABOVE
 
 
 @dataclass(frozen=True)

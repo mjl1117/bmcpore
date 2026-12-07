@@ -23,6 +23,7 @@ from pathlib import Path
 
 import Bio
 
+from bmcpore.config import DEFAULT_SUPER5_ABOVE
 from bmcpore.fasta import Record, read_fasta, write_fasta
 
 DEFAULT_PREFERENCE = ["muscle5", "muscle", "clustalo"]
@@ -138,7 +139,7 @@ def align(
     aligner: str | None,
     workdir: Path,
     allow_fallback: bool,
-    super5_above: int = 1000,
+    super5_above: int = DEFAULT_SUPER5_ABOVE,
 ) -> tuple[list[Record], dict]:
     """Align ``records`` and return ``(aligned_records, metadata)``.
 

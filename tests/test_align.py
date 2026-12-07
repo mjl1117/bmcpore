@@ -249,6 +249,13 @@ def test_muscle_below_threshold_uses_align_and_above_uses_super5(tool, tmp_path)
     assert tool.align_calls[-1][1] == "-super5" and meta["mode"] == "super5"
 
 
+def test_default_super5_threshold_does_not_switch_a_1001_sequence_set_to_the_approximate_mode(tool, tmp_path):
+    """The same trap as the config default: the old 1000 sent the 1,082-sequence set to -super5."""
+    recs = [(f"tr|A{i:04d}|X_{i}", "ACDEFGHIKL") for i in range(1001)]
+    _, meta = align(recs, aligner="muscle", workdir=tmp_path, allow_fallback=False)
+    assert meta["mode"] == "align" and tool.align_calls[-1][1] == "-align"
+
+
 def test_clustalo_through_align_never_receives_threads(tool, tmp_path):
     tool.version = "1.2.4\n"
     align(RECORDS, aligner="clustalo", workdir=tmp_path, allow_fallback=False)
