@@ -218,3 +218,24 @@ def test_embedded_newline_in_complete_quoted_field_round_trips(tmp_path):
     cp2 = RowCheckpoint(p, KEYS, FIELDS)
     assert [r["wt_aa"] for r in cp2.rows()] == ["a\nb", "G"]
     assert cp2.done_keys() == {(1, "A"), (2, "A")}
+
+
+def test_checkpoint_error_is_exported_from_package():
+    import bmcpore.io
+    from bmcpore.io import CheckpointError as exported
+    from bmcpore.io.checkpoint import CheckpointError
+
+    assert exported is CheckpointError
+    assert "CheckpointError" in bmcpore.io.__all__
+
+
+def test_unterminated_quote_error_names_line_where_quote_opened(tmp_path):
+    """The open quote swallows everything after it; parsing dies at EOF (line 5), damage starts at line 3."""
+    p = tmp_path / "c.csv"
+    p.write_text(HEADER + GOOD37 + '38,G,C,1.0,"A\n' + GOOD39 + "40,G,C,1.0,A\n")
+    with pytest.raises(CheckpointError) as exc:
+        RowCheckpoint(p, KEYS, FIELDS).done_keys()
+    msg = str(exc.value)
+    assert str(p) in msg
+    assert "starting at line 3" in msg
+    assert "unterminated quote" in msg

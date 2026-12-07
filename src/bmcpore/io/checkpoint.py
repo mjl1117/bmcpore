@@ -32,10 +32,20 @@ def _coerce(value: Any) -> int | str:
 class RowCheckpoint:
     """Resumable, append-only CSV of result rows identified by key fields.
 
-    The header is written once. Each row is written and fsynced in a single
-    call, so a kill leaves at most one partial final line; that line is
-    ignored on read and cut off before the next append. Not safe for
-    concurrent writers.
+    The header is written once, when the first row is appended. Each row is
+    written, flushed and fsynced in a single call, so a kill mid-write leaves
+    at most a final line with no trailing newline. Such an unterminated tail
+    is ignored on read and cut off before the next append.
+
+    Everything else is validated strictly. On read, every newline-terminated
+    record, wherever it sits, must match the header and be validly quoted;
+    otherwise ``CheckpointError`` names the file and line. That includes a
+    kill that lands after a newline inside a quoted field: the open quote
+    swallows the rest of the file, the tail cannot be told apart from
+    corruption, and the file needs a manual repair (the error gives the line
+    where the quote opened). ``append`` loads and validates the file on first
+    use, raises the same errors, and leaves a malformed file untouched.
+    Not safe for concurrent writers.
 
     Key values are compared after coercion (integer-looking text becomes
     ``int``), so key fields should not hold strings such as ``"007"`` that
@@ -73,21 +83,29 @@ class RowCheckpoint:
         text, _ = self._complete_text()
         reader = csv.reader(io.StringIO(text, newline=""), strict=True)
         records: list[list[str]] = []
-        try:
-            for rec in reader:
-                if not records:
-                    if rec != self.fieldnames:
-                        raise CheckpointError(
-                            f"{self.path}: line {reader.line_num}: header {rec!r} does not match fieldnames {self.fieldnames!r}"
-                        )
-                elif len(rec) != len(self.fieldnames):
+        while True:
+            start = reader.line_num + 1  # first line of the record about to be read
+            try:
+                rec = next(reader)
+            except StopIteration:
+                break
+            except csv.Error as exc:
+                raise CheckpointError(
+                    f"{self.path}: line {reader.line_num}: invalid CSV ({exc}); the record starting at line {start} "
+                    f"has an unterminated quote that swallowed everything after it. Repair by fixing or deleting "
+                    f"line {start} and all lines after it, then resume."
+                ) from exc
+            if not records:
+                if rec != self.fieldnames:
                     raise CheckpointError(
-                        f"{self.path}: line {reader.line_num}: malformed row has {len(rec)} fields, "
-                        f"expected {len(self.fieldnames)}: {rec!r}"
+                        f"{self.path}: line {reader.line_num}: header {rec!r} does not match fieldnames {self.fieldnames!r}"
                     )
-                records.append(rec)
-        except csv.Error as exc:
-            raise CheckpointError(f"{self.path}: line {reader.line_num}: invalid CSV ({exc})") from exc
+            elif len(rec) != len(self.fieldnames):
+                raise CheckpointError(
+                    f"{self.path}: line {reader.line_num}: malformed row has {len(rec)} fields, "
+                    f"expected {len(self.fieldnames)}: {rec!r}"
+                )
+            records.append(rec)
         return records[1:]
 
     def _key_of(self, row: dict) -> tuple:
