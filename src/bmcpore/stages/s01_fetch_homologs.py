@@ -14,6 +14,9 @@ Two sources, never mixed up:
   and ``fetch_meta.json`` says ``source: committed_file`` with the file's
   SHA-256 and provenance document, never presenting it as a fresh fetch.
 
+If the kept set is smaller than ``conservation.min_sequences`` the stage warns loudly and records
+``below_min_sequences`` in ``fetch_meta.json``; it never refuses.
+
 Dedup follows the original notebook: the reference is not in the dedup set, so
 a homolog whose sequence equals the reference's is kept. A live result is only
 refreshed with ``--force``; its currency cannot see upstream changes.
@@ -146,6 +149,19 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
             STAGE, src, len(records) - 1,
         )
     fetch_meta.update(stage=STAGE, uniref_cluster=prot.uniref_cluster, reference=prot.uniprot)
+    min_seqs = cfg.conservation.min_sequences
+    fetch_meta.update(min_sequences=min_seqs, below_min_sequences=len(records) < min_seqs)
+    if fetch_meta["below_min_sequences"]:
+        # A warning plus a flag that travels with the data (stage 03's `low_n`), not a refusal:
+        # a user may legitimately explore a small set, but must not mistake it for a robust one.
+        log.warning(
+            "stage %s: only %d sequences (reference included), below conservation.min_sequences=%d. "
+            "Per-column Shannon entropy over 20 states is statistically weak at this depth, so the "
+            "conservation table and every SSM target ranked from it are low-confidence; stage 03 "
+            "will mark them low_n. UniRef rebuilds can shrink a cluster (this query once returned "
+            "2,118 hits and later 79); use --from-file with the committed set to reproduce the "
+            "published inputs.", STAGE, len(records), min_seqs,
+        )
 
     io.out_dir.mkdir(parents=True, exist_ok=True)
     invalidate(out)

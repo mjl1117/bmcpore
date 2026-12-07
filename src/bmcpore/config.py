@@ -55,6 +55,9 @@ class AlignmentCfg:
 @dataclass(frozen=True)
 class ConservationCfg:
     gap_threshold: float
+    # Below this many aligned sequences, per-column Shannon entropy over 20 states is not
+    # trustworthy. Stage 01 warns; stage 03 flags rows with `low_n`. Neither refuses.
+    min_sequences: int = 100
 
 
 @dataclass(frozen=True)

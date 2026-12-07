@@ -34,9 +34,19 @@ alignment:
   super5_above: 5000
 conservation:
   gap_threshold: 0.5
+  # Fewer aligned sequences than this and a per-column Shannon entropy over 20 states is not
+  # trustworthy. Stage 01 warns loudly when the fetched set is smaller; stage 03 stamps a `low_n`
+  # column into conservation.csv, which travels downstream like `fallback_used`. Neither refuses.
+  min_sequences: 100
 targets:
   selection: quantile
-  quantile: 0.55           # PROVISIONAL: chosen to approximate a prior target count, not measured; pending a sweep in a later phase
+  # The quantile fixes HOW MANY positions get a saturation scan (here the top 45% of eligible
+  # positions by mutability rank: 42 of 94). That is a compute-budget decision, not a measurement,
+  # and no distribution can calibrate it. It is not derived from the data; change it to scan more
+  # or fewer positions. (It happens to land within one position of what the abandoned
+  # `mutability >= 0.20` threshold admits on the canonical alignment, 43 of 94: a coincidence,
+  # not a justification.)
+  quantile: 0.55
   max_admitted_fraction: 0.90   # stage 04 raises when the admitted fraction EXCEEDS this
 rosetta:
   score_function: ref2015

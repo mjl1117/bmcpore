@@ -192,3 +192,37 @@ def test_alignment_cfg_default_matches_the_shipped_configs():
 
     assert AlignmentCfg(None, False).super5_above == 5000
     assert load_config(CONFIGS / "pdua.yaml").alignment.super5_above == 5000
+
+
+# ── conservation.min_sequences and the quantile (rulings 43/46/47) ───────────
+
+@pytest.mark.parametrize("name", ["pdua", "pduj"])
+def test_shipped_configs_set_min_sequences_100_and_keep_quantile_055(name):
+    c = load_config(CONFIGS / f"{name}.yaml")
+    assert c.conservation.min_sequences == 100
+    assert c.targets.quantile == 0.55
+
+
+@pytest.mark.parametrize("name", ["pdua", "pduj"])
+def test_the_quantile_comment_says_it_is_a_budget_not_a_provisional_measurement(name):
+    text = (CONFIGS / f"{name}.yaml").read_text()
+    assert "PROVISIONAL" not in text
+    assert "compute-budget" in text
+
+
+def test_min_sequences_defaults_to_100_when_the_key_is_absent(tmp_path):
+    assert load_config(_write(tmp_path, MINIMAL)).conservation.min_sequences == 100
+
+
+def test_min_sequences_belongs_to_conservation_not_alignment_or_targets(tmp_path):
+    for block in ("alignment", "targets"):
+        data = {**MINIMAL, block: {**MINIMAL[block], "min_sequences": 100}}
+        with pytest.raises(ConfigError, match=f"unknown key: {block}.min_sequences"):
+            load_config(_write(tmp_path, data))
+
+
+def test_min_sequences_must_be_an_int(tmp_path):
+    for bad in (True, 100.5, "100"):
+        data = {**MINIMAL, "conservation": {"gap_threshold": 0.5, "min_sequences": bad}}
+        with pytest.raises(ConfigError, match="conservation.min_sequences"):
+            load_config(_write(tmp_path, data))
