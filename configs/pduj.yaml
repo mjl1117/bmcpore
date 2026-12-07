@@ -1,0 +1,28 @@
+regime: pduj
+protein:
+  name: PduJ
+  uniprot: H9L478          # accession actually queried in PduJ_Conservation_Analysis.ipynb (91 aa)
+  uniref_cluster: UniRef50_P0A1C7   # UNVERIFIED: copied from that notebook, where it is PduA's cluster and contradicts the notebook's own note (UniRef50_Q8ZKH6); confirm before use
+  length: 91
+structure:
+  pdb_id: 5D6V
+  wt_pdb: 5D6V_fixed.pdb
+  n_chains: 6
+pore_positions: [36, 39]
+alignment:
+  aligner: null            # null = auto-detect muscle5 / muscle / clustalo
+  allow_pairwise_fallback: false
+  super5_above: 1000
+conservation:
+  gap_threshold: 0.5
+targets:
+  selection: quantile
+  quantile: 0.55           # PROVISIONAL: chosen to approximate a prior target count, not measured; pending a sweep in a later phase
+  min_admitted_warn: 0.1
+rosetta:
+  score_function: ref2015
+  repack_radius: 10.0
+ligands:
+  - { name: 12PD, cid: 259994 }   # (S)-propane-1,2-diol
+  - { name: PRA,  cid: 527 }      # propanal
+  - { name: PRP,  cid: 104745 }   # propanoate

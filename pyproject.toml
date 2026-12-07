@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bmcpore"
+version = "0.1.0"
+description = "Pore-residue engineering pipeline for bacterial microcompartment shell proteins"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "biopython>=1.83,<2",
+    "pandas>=2.2,<4",
+    "numpy>=1.26,<3",
+    "scipy>=1.12,<2",
+    "scikit-learn>=1.4,<2",
+    "matplotlib>=3.8,<4",
+    "seaborn>=0.13,<0.14",
+    "requests>=2.31,<3",
+    "pyyaml>=6,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+bmcpore = "bmcpore.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-q -m 'not network'"
+testpaths = ["tests"]
+markers = ["network: hits a remote API (deselected by default)"]

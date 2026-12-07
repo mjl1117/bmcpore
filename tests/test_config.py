@@ -1,0 +1,102 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
+from bmcpore.config import ConfigError, load_config
+
+from .conftest import CONFIGS
+
+MINIMAL = {
+    "regime": "test",
+    "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "length": 10},
+    "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6},
+    "pore_positions": [1, 2],
+    "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 1000},
+    "conservation": {"gap_threshold": 0.5},
+    "targets": {"selection": "quantile", "quantile": 0.5, "min_admitted_warn": 0.1},
+    "rosetta": {"score_function": "ref2015", "repack_radius": 8.0},
+    "ligands": [{"name": "12PD", "cid": 259994}],
+}
+
+
+def _write(tmp_path, data):
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(data))
+    return p
+
+
+def _without(d, key):
+    return {k: v for k, v in d.items() if k != key}
+
+
+def _flat_keys(d, prefix=""):
+    """Set of dotted key paths, ignoring values. Lists of dicts are merged under ``key[]``."""
+    out = set()
+    for k, v in d.items():
+        path = f"{prefix}{k}"
+        out.add(path)
+        if isinstance(v, dict):
+            out |= _flat_keys(v, path + ".")
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, dict):
+                    out |= _flat_keys(item, path + "[].")
+    return out
+
+
+def test_pdua_and_pduj_have_identical_key_sets():
+    a = yaml.safe_load((CONFIGS / "pdua.yaml").read_text())
+    j = yaml.safe_load((CONFIGS / "pduj.yaml").read_text())
+    assert _flat_keys(a) == _flat_keys(j)
+
+
+def test_load_config_accepts_minimal(tmp_path):
+    c = load_config(_write(tmp_path, MINIMAL))
+    assert c.regime == "test"
+    assert c.ligands[0].cid == 259994
+
+
+def test_load_config_rejects_unknown_key(tmp_path):
+    with pytest.raises(ConfigError, match="unknown key: nonsense"):
+        load_config(_write(tmp_path, {**MINIMAL, "nonsense": 1}))
+
+
+def test_load_config_rejects_unknown_nested_key(tmp_path):
+    bad = {**MINIMAL, "alignment": {**MINIMAL["alignment"], "bogus": 1}}
+    with pytest.raises(ConfigError, match="unknown key: alignment.bogus"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_load_config_rejects_missing_required_key(tmp_path):
+    with pytest.raises(ConfigError, match="pore_positions"):
+        load_config(_write(tmp_path, _without(MINIMAL, "pore_positions")))
+
+
+def test_load_config_rejects_absolute_user_path(tmp_path):
+    bad = {**MINIMAL, "structure": {**MINIMAL["structure"], "wt_pdb": "/Users/x/a.pdb"}}
+    with pytest.raises(ConfigError, match="/Users/"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_pdua_config_values():
+    c = load_config(CONFIGS / "pdua.yaml")
+    assert c.protein.uniprot == "P0A1C7"
+    assert c.protein.uniref_cluster == "UniRef50_P0A1C7"
+    assert c.protein.length == 94
+    assert c.pore_positions == [37, 40]
+    assert c.alignment.allow_pairwise_fallback is False
+    assert c.targets.selection == "quantile"
+
+
+def test_pduj_config_values():
+    c = load_config(CONFIGS / "pduj.yaml")
+    assert c.structure.pdb_id == "5D6V"
+    assert c.pore_positions == [36, 39]
+    assert c.protein.length == 91
+    assert [l.name for l in c.ligands] == ["12PD", "PRA", "PRP"]
+
+
+def test_no_absolute_paths_in_configs():
+    for p in CONFIGS.glob("*.yaml"):
+        assert "/Users/" not in p.read_text()
