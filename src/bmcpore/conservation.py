@@ -8,6 +8,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from bmcpore.align import find_reference_row
+
 STANDARD_AAS = list("ACDEFGHIKLMNPQRSTVWY")
 N_AAS = len(STANDARD_AAS)
 
@@ -68,8 +70,10 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
     records
         ``(record_id, aligned_sequence)`` pairs; all sequences the same length.
     ref_accession
-        Reference record, matched as a substring of the record id; the first
-        match wins (as in the notebook, ``ref_accession in rec.id``).
+        Accession of the reference record, matched strictly by
+        :func:`bmcpore.align.find_reference_row` as one ``|``-delimited field of the id.
+        Zero or several matches raise ``ReferenceNotFound``. (The notebook took the first
+        substring match, which a decoy id or a reordered alignment could send to the wrong row.)
 
     Returns
     -------
@@ -112,16 +116,12 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
 
     Raises
     ------
+    ReferenceNotFound
+        (also a ``ValueError``) If the reference matches no row or more than one.
     ValueError
-        If the reference is not found, or sequence lengths differ.
+        If sequence lengths differ.
     """
-    ref_aligned = None
-    for rec_id, seq in records:
-        if ref_accession in rec_id:
-            ref_aligned = seq
-            break
-    if ref_aligned is None:
-        raise ValueError(f"Reference accession {ref_accession!r} not found in alignment.")
+    ref_aligned = records[find_reference_row(records, ref_accession)][1]
     lengths = {len(seq) for _, seq in records}
     if len(lengths) != 1:
         raise ValueError(f"Sequences are not all the same length: {sorted(lengths)}")

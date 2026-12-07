@@ -26,7 +26,12 @@ pore_positions: [36, 39]
 alignment:
   aligner: null            # null = auto-detect muscle5 / muscle / clustalo
   allow_pairwise_fallback: false
-  super5_above: 1000
+  # MUSCLE 5 `-align` (PPP) is the accurate algorithm; `-super5` is the approximate one meant for
+  # very large inputs. Above this many sequences stage 02 switches to `-super5`. It must stay above the
+  # committed homolog set (1,082 sequences): at 1000 the stage silently used -super5 and produced a
+  # different, plausible-looking alignment (215 columns, not the committed 226). `-align` on 1,082
+  # sequences takes about four minutes, which is acceptable for the canonical artifact.
+  super5_above: 5000
 conservation:
   gap_threshold: 0.5
 targets:

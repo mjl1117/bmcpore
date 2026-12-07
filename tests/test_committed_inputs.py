@@ -158,3 +158,32 @@ def test_provenance_states_the_original_table_used_the_fallback_and_ddg_is_unaff
     assert "found during packaging" in text
     assert "Rosetta ddG values are alignment-independent" in text
     assert "aligned_muscle5.fasta" in text and "canonical" in text
+
+
+# ── the shipped configs must be able to regenerate the committed alignment ────
+
+def test_shipped_configs_dispatch_align_not_super5_for_the_committed_set():
+    """1,082 sequences above super5_above silently picks the approximate -super5 (215 columns)."""
+    n = len(read_fasta(INPUTS / "homologs.fasta"))
+    for name in ("pdua.yaml", "pduj.yaml"):
+        cfg = load_config(CONFIGS / name)
+        assert cfg.alignment.super5_above >= n, f"{name}: super5_above={cfg.alignment.super5_above} < {n}"
+
+
+import pytest  # noqa: E402
+import shutil  # noqa: E402
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("muscle") is None, reason="muscle not on PATH")
+def test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte(tmp_path):
+    """End to end: stage 01 from the committed set, stage 02 with configs/pdua.yaml, real MUSCLE."""
+    from bmcpore.stages import s02_align
+
+    cfg = load_config(CONFIGS / "pdua.yaml")
+    io = StageIO(tmp_path, from_file=INPUTS / "homologs.fasta")
+    s01.run(cfg, io)
+    res = s02_align.run(cfg, io)
+    assert res.meta["fallback_used"] is False and res.meta["mode"] == "align"
+    assert res.meta["alignment_length"] == 226 and res.meta["reference_row"] == 162
+    assert (tmp_path / "aligned.fasta").read_bytes() == MUSCLE.read_bytes()

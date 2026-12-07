@@ -42,8 +42,11 @@ class AlignmentError(RuntimeError):
     """An aligner failed, or its output did not match its input."""
 
 
-class ReferenceNotFound(LookupError):
-    """The reference accession matched no row, or more than one."""
+class ReferenceNotFound(LookupError, ValueError):
+    """The reference accession matched no row, or more than one.
+
+    Also a ``ValueError`` so callers that caught the older not-found ``ValueError`` still work.
+    """
 
 
 # ── reference lookup ──────────────────────────────────────────────────────────

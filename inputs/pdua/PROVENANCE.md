@@ -68,10 +68,16 @@ Input order and headers are those of `homologs.fasta`; MUSCLE reorders the rows 
 from row 0 to row 162), which is why the reference is located by `find_reference_row` and never by
 position. Every sequence is unchanged when gaps are removed.
 
-Not the same as the stage 02 default: with `alignment.super5_above: 1000` in `configs/pdua.yaml`,
-stage 02 would align these 1,082 sequences with `-super5` (an approximate method), which gives a
-different alignment (215 columns, reference at row 60 in a trial run). To regenerate the canonical
-file through the pipeline, raise `super5_above` to at least 1082 for that run.
+Stage 02 reproduces it. With the shipped `configs/pdua.yaml` (`alignment.super5_above: 5000`, so
+1,082 sequences use `-align`), running stage 01 with `--from-file inputs/pdua/homologs.fasta` and then
+stage 02 writes an `aligned.fasta` that is **byte-identical** to `aligned_muscle5.fasta` (226 columns,
+reference at row 162, `fallback_used: False`). `tests/test_committed_inputs.py` checks exactly that
+(`pytest -m slow`, about five minutes, deselected by default).
+
+An earlier value, `super5_above: 1000`, made stage 02 silently choose MUSCLE's approximate `-super5`
+for this set, giving a different alignment (215 columns, reference at row 60) with no warning. The
+config now carries a comment explaining the trade-off, and a fast test pins that `super5_above` is at
+least the size of the committed set.
 
 ## How the set was originally obtained
 

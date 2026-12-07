@@ -34,6 +34,9 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.pytest.ini_options]
-addopts = "-q -m 'not network'"
+addopts = "-q -m 'not network and not slow'"
 testpaths = ["tests"]
-markers = ["network: hits a remote API (deselected by default)"]
+markers = [
+    "network: hits a remote API (deselected by default)",
+    "slow: runs a real multi-minute computation (deselected by default; run with -m slow)",
+]

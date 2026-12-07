@@ -346,3 +346,40 @@ def test_fixture_is_reproduced_by_its_recorded_seed_and_recipe():
     header = FIXTURE.read_text().splitlines()
     assert any("random.Random(20261206)" in line for line in header if line.startswith(";"))
     assert _regenerate_fixture_records() == _tiny()
+
+
+# ── reference selection must be strict, like find_reference_row ───────────────
+
+def _ids_with(ref_id_a, ref_id_b):
+    """Two 4-column records whose sequences differ, so selecting the wrong row changes ref_aa."""
+    return [(ref_id_a, "AAAA"), (ref_id_b, "CDEF"), ("other|X", "CDEF")]
+
+
+def test_decoy_header_containing_the_accession_is_not_selected_as_the_reference():
+    from bmcpore.conservation import conservation_table as ct
+
+    df = ct(_ids_with("sp|XP0A1C7Z|DECOY", "sp|P0A1C7|PDUA"), "P0A1C7")
+    assert "".join(df["ref_aa"]) == "CDEF"  # the real reference's residues, not the decoy's AAAA
+
+
+def test_ambiguous_reference_raises_instead_of_taking_the_first_row():
+    from bmcpore.align import ReferenceNotFound
+
+    with pytest.raises(ReferenceNotFound, match="ambiguous"):
+        conservation_table(_ids_with("a|P0A1C7|x", "b|P0A1C7|y"), "P0A1C7")
+
+
+def test_reference_found_in_a_late_row_numbers_residues_from_that_row():
+    """MUSCLE reordered the reference to row 162; row position must not matter."""
+    recs = [(f"tr|A{i}|H{i}", "AAAA") for i in range(5)] + [("sp|P0A1C7|PDUA", "CD-F")]
+    df = conservation_table(recs, "P0A1C7")
+    assert list(df["ref_aa"]) == ["C", "D", "F"] and list(df.index) == [1, 2, 3]
+
+
+def test_missing_reference_is_both_reference_not_found_and_a_value_error():
+    """ValueError is kept so existing callers that caught it still work."""
+    from bmcpore.align import ReferenceNotFound
+
+    with pytest.raises(ValueError, match="P0A1C7") as ei:
+        conservation_table([("other|A", "ACDE")], "P0A1C7")
+    assert isinstance(ei.value, ReferenceNotFound)
