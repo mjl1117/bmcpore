@@ -5,9 +5,12 @@ Usage:
 
 Both input files live outside this repository and are never committed.  Records
 are read as ``(first header token, sequence)``: the ``record.id`` Bio.SeqIO gave the
-notebook, which matched ``ACCESSION`` as a substring of it.  Exits non-zero unless the Pearson r
-between the ``mutability`` columns rounds to 1.000000 over *every* row (no rows
-are dropped or excluded).
+notebook, which matched ``ACCESSION`` as a substring of it.
+
+Exits non-zero unless, over *every* row (none dropped or excluded), ``mutability`` and every other shared float column
+agree within atol 1e-12 and ``msa_col``, ``n_sequences``, ``n_aa_types`` and
+``ref_aa`` are identical. Pearson r is printed but is not a gate (it is
+invariant to shift and scale).
 """
 from __future__ import annotations
 
@@ -22,6 +25,9 @@ try:
 except ImportError:  # not pip-installed: fall back to the source tree
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from bmcpore.conservation import conservation_table
+
+
+ATOL = 1e-12  # absolute tolerance for every float column; no relative slack
 
 
 def read_fasta(path: str) -> list[tuple[str, str]]:
@@ -61,16 +67,38 @@ def main(argv: list[str]) -> int:
     if n_nan:
         print("FAIL: unobserved positions in the port; r is undefined. Not excluding rows.")
         return 1
+    # Pearson r is informative only: it is invariant under shift and scale, so
+    # it cannot gate. The gates below can: they fail on any offset or rescale.
     r = float(np.corrcoef(port["mutability"].to_numpy(float), ref["mutability"].to_numpy(float))[0, 1])
-    print(f"Pearson r (mutability) = {r:.6f}")
-    print(f"max |delta| mutability = {np.abs(port['mutability'] - ref['mutability']).max():.3e}")
-    for col in ("msa_col", "n_sequences", "n_aa_types"):
-        print(f"{col}: identical = {bool((port[col] == ref[col]).all())}")
-    print(f"ref_aa: identical = {bool((port['ref_aa'] == ref['ref_aa']).all())}")
-    shared = [c for c in ref.columns if c in port.columns and c not in ("ref_aa",)]
+    print(f"Pearson r (mutability) = {r:.6f}   (informative, not a gate)")
+    failures: list[str] = []
+
+    d_mut = float(np.abs(port["mutability"] - ref["mutability"]).max())
+    print(f"max |delta| mutability = {d_mut:.3e}")
+    if not np.allclose(port["mutability"].to_numpy(float), ref["mutability"].to_numpy(float),
+                       atol=ATOL, rtol=0):
+        failures.append(f"mutability differs by up to {d_mut:.3e} (atol {ATOL:g})")
+
+    for col in ("msa_col", "n_sequences", "n_aa_types", "ref_aa"):
+        same = bool(np.array_equal(port[col].to_numpy(), ref[col].to_numpy()))
+        print(f"{col}: identical = {same}")
+        if not same:
+            failures.append(f"{col} not identical")
+
+    shared = [c for c in ref.columns if c in port.columns and c != "ref_aa"]
     worst = max(np.abs(port[c].astype(float) - ref[c].astype(float)).max() for c in shared)
     print(f"max |delta| over all {len(shared)} shared numeric columns = {worst:.3e}")
-    return 0 if f"{r:.6f}" == "1.000000" else 1
+    for c in shared:
+        if not np.allclose(port[c].to_numpy(float), ref[c].to_numpy(float), atol=ATOL, rtol=0):
+            failures.append(f"column {c} differs (atol {ATOL:g})")
+
+    if failures:
+        print("FAIL:")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("PASS: all gates satisfied")
+    return 0
 
 
 if __name__ == "__main__":

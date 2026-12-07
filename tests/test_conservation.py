@@ -290,3 +290,59 @@ def test_unequal_alignment_lengths_raise_value_error():
     recs[3] = (recs[3][0], recs[3][1][:-1])
     with pytest.raises(ValueError, match="length"):
         conservation_table(recs, "REF")
+
+
+# ── fix round 1: reachability, case handling, fixture provenance ─────────────
+def test_ref_standard_true_implies_observed_and_docstring_says_not_equivalent():
+    """(ref_standard True, observed False) is unreachable: a standard reference
+    residue is itself counted in n_sequences. The other three states are
+    reachable, so the flags are not equivalent; the docstring must say so."""
+    states = set()
+    for recs in (_tiny(), _aln_with_all_gap_column(), _aln_with_ref_X_at_position_3(),
+                 _aln_with_ref_X_but_observed_homologs()):
+        df = conservation_table(recs, "REF")
+        states |= set(zip(df["ref_standard"], df["observed"]))
+    assert (True, False) not in states
+    assert states == {(True, True), (False, False), (False, True)}
+    doc = conservation_table.__doc__
+    assert "not equivalent to ``observed``" in doc
+    assert "independent of ``observed``" not in doc
+    assert "unreachable" in doc
+
+
+def test_lowercase_reference_residue_is_uppercased_consistently():
+    """Columns are counted from the upper-cased matrix, so ref_aa and
+    ref_standard must follow the same case rule."""
+    recs = _tiny()
+    ref = recs[0][1]
+    lower = [(recs[0][0], ref[:4] + ref[4].lower() + ref[5:])] + recs[1:]
+    df = conservation_table(lower, "REF")
+    upper_df = conservation_table(recs, "REF")
+    assert df.loc[5, "ref_aa"] == ref[4].upper()
+    assert df.loc[5, "ref_standard"] is True
+    assert df.loc[5, "n_sequences"] == upper_df.loc[5, "n_sequences"]
+    assert df.equals(upper_df)
+
+
+def _regenerate_fixture_records():
+    """Rebuild the fixture from the recipe in its header comment."""
+    import random
+
+    rng = random.Random(20261206)
+    alphabet = "ACDEFGHIKLMNPQRSTVWY"
+    ref = [rng.choice(alphabet) for _ in range(60)]
+    for c in _REF_GAP_COLS:
+        ref[c] = "-"
+    out = [("REF", "".join(ref))]
+    for k in range(1, 8):
+        out.append((f"S{k}", "".join("-" if rng.random() < 0.1 else rng.choice(alphabet)
+                                      for _ in range(60))))
+    return out
+
+
+def test_fixture_is_reproduced_by_its_recorded_seed_and_recipe():
+    """Compares parsed records (not bytes: the header comment and trailing
+    newline are not part of the data) and checks the header names the seed."""
+    header = FIXTURE.read_text().splitlines()
+    assert any("random.Random(20261206)" in line for line in header if line.startswith(";"))
+    assert _regenerate_fixture_records() == _tiny()

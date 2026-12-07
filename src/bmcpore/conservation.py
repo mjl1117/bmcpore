@@ -95,9 +95,14 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
       perfectly conserved, and this deliberately deviates from it).
       ``n_sequences`` and ``n_aa_types`` stay numeric (0).
     * ``ref_standard`` is True when the *reference residue* is one of the 20
-      standard amino acids.  It is independent of ``observed``: an ``X`` in
+      standard amino acids.  It is not equivalent to ``observed``: an ``X`` in
       the reference over a populated column is ``observed`` but not
-      ``ref_standard`` (valid scores, unmutatable reference residue).
+      ``ref_standard`` (valid scores, unmutatable reference residue).  The
+      combination ``ref_standard`` True with ``observed`` False is unreachable,
+      because a standard reference residue is itself counted in
+      ``n_sequences``; the three reachable states are (False, False),
+      (False, True) and (True, True) as (``ref_standard``, ``observed``).
+      The reference residue is upper-cased, as the column counts are.
     * ``mutability = H / log2(20)``; ``conservation = 1 - mutability``.
 
     ``observed`` and ``ref_standard`` are object columns of Python ``bool``; ``n_sequences`` and
@@ -127,6 +132,7 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
     for col_idx, ref_aa in enumerate(ref_aligned):
         if ref_aa == "-":
             continue
+        ref_aa = ref_aa.upper()  # same case rule as the upper-cased column counts
         resnum += 1
         col_data = "".join(aln_matrix[:, col_idx])
         freqs = column_frequencies(col_data)
