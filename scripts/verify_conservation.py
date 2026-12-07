@@ -1,10 +1,20 @@
-"""Acceptance check: reproduce a committed conservation table from its alignment.
+"""Port-fidelity check: does ``bmcpore.conservation`` compute what the notebook computed?
 
 Usage:
     python scripts/verify_conservation.py ALIGNED.fasta SCORES.csv ACCESSION
 
-Both input files live outside this repository and are never committed.  Records
-are read as ``(first header token, sequence)``: the ``record.id`` Bio.SeqIO gave the
+The intended input is ``inputs/pdua/aligned_legacy_pseudomsa.fasta``, the alignment the
+notebook's committed conservation table was computed from (see ``inputs/pdua/PROVENANCE.md``).
+That alignment is the pairwise fallback pseudo-MSA, not a real multiple alignment, so passing
+here proves "this code computes what the notebook computed", NOT "these are the right
+numbers". The scientific alignment is ``inputs/pdua/aligned_muscle5.fasta``.
+
+The script will refuse to run (exit 2) on ``aligned_muscle5.fasta``, on any file whose name
+contains ``muscle``, or on any copy of that file: the committed CSV was computed from the
+pseudo-MSA, so comparing it against a MUSCLE alignment is meaningless.
+
+Both input files live outside this repository's tracked tree except the legacy alignment.
+Records are read as ``(first header token, sequence)``: the ``record.id`` Bio.SeqIO gave the
 notebook, which matched ``ACCESSION`` as a substring of it.
 
 Exits non-zero unless, over *every* row (none dropped or excluded), ``mutability`` and every other shared float column
@@ -14,6 +24,7 @@ invariant to shift and scale).
 """
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -49,11 +60,42 @@ def read_fasta(path: str) -> list[tuple[str, str]]:
     return records
 
 
+MUSCLE_ALIGNMENT = Path(__file__).resolve().parents[1] / "inputs" / "pdua" / "aligned_muscle5.fasta"
+LEGACY_NAME = "aligned_legacy_pseudomsa.fasta"
+
+
+def refusal(fasta: str) -> str | None:
+    """Return the reason this alignment must not be compared with the committed CSV, else ``None``.
+
+    Refuses by file name (anything containing ``muscle``) and by content (a byte-identical copy
+    of the committed MUSCLE alignment), so renaming the file does not get around it.
+    """
+    path = Path(fasta)
+    by_name = "muscle" in path.name.lower()
+    by_content = False
+    if MUSCLE_ALIGNMENT.exists() and path.is_file():
+        by_content = hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(MUSCLE_ALIGNMENT.read_bytes()).digest()
+    if not (by_name or by_content):
+        return None
+    return (
+        f"REFUSING to run on {path.name}: it is (or is named like) the MUSCLE alignment.\n"
+        "The committed conservation CSV was computed from the legacy pairwise pseudo-MSA, so a comparison\n"
+        "against a MUSCLE alignment is meaningless: it would report a large difference that says nothing\n"
+        "about whether the port is faithful. This script only proves the port reproduces the notebook.\n"
+        f"Use inputs/pdua/{LEGACY_NAME} instead. (The scientific alignment is aligned_muscle5.fasta; its\n"
+        "scores come from bmcpore.conservation and have no committed table to compare with.)"
+    )
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__)
         return 2
     fasta, csv, accession = argv
+    why = refusal(fasta)
+    if why:
+        print(why)
+        return 2
     records = read_fasta(fasta)
     port = conservation_table(records, accession)
     ref = pd.read_csv(csv, index_col="residue_num")

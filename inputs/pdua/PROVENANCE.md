@@ -1,19 +1,77 @@
 # Provenance of `inputs/pdua/`
 
-These two sequence files are **committed input data, not the output of a fresh fetch.** That is a
+These sequence files are **committed input data, not the output of a fresh fetch.** That is a
 deliberate exception to this repository's rule against committing bulk sequence data, made with the
 author's explicit approval, because the live query no longer returns the set the published numbers
 were computed from. This file records why, so the break in reproducibility is visible rather than
 hidden.
 
-## What the files are
+## The three files and their jobs
 
-| File | Content |
-|---|---|
-| `aligned.fasta` | The original alignment, copied byte-for-byte from the author's first analysis (`PduA_homologs_aligned.fasta`, 284,479 bytes). 1,082 records (reference + 1,081 homologs), 124 columns. SHA-256 `e9a2605bfd8f57d659b60474a0c34b9f045ec18d3e4e3c1caad98cd094f9c954`. |
-| `homologs.fasta` | The same 1,082 records with every `-` removed, i.e. the unaligned input of that alignment. Reference first, 94 residues. SHA-256 `c46f18d6c1bf09aa08f5b6a0b37cdc57c9a533dda02a19bba257dfb1a41b1afc`. |
+| File | Job | SHA-256 |
+|---|---|---|
+| `homologs.fasta` | **The true starting point.** The 1,081 homologs plus the PduA reference (1,082 records, reference first, 94 residues), unaligned. Made from the original alignment by removing every `-`. | `c46f18d6c1bf09aa08f5b6a0b37cdc57c9a533dda02a19bba257dfb1a41b1afc` |
+| `aligned_muscle5.fasta` | **The canonical scientific alignment.** MUSCLE 5.3 alignment of `homologs.fasta`: 1,082 records x 226 columns, reference at row 162. Every downstream conservation and mutability value should come from this file. | `4a8d5540228fac1bcb45b602dddad070dfa3f1d6acae3015f4bc53ed3846974f` |
+| `aligned_legacy_pseudomsa.fasta` | **Fidelity check only.** The notebook's original alignment, copied byte-for-byte (284,479 bytes; 1,082 x 124). It is the pairwise pseudo-MSA, not a real alignment. Its sole job is to let `scripts/verify_conservation.py` prove that `bmcpore.conservation` computes what the notebook computed. | `e9a2605bfd8f57d659b60474a0c34b9f045ec18d3e4e3c1caad98cd094f9c954` |
 
-Both hold UniProtKB sequences only. Nothing here is a Rosetta artifact.
+All three hold UniProtKB sequences only. Nothing here is a Rosetta artifact.
+
+## Read this first: the originally computed conservation table used the fallback aligner
+
+The notebook's recorded output for its alignment step is `Detected aligner: None -- using Biopython
+pairwise fallback` and `Alignment: 1082 sequences x 124 columns`. No MUSCLE or Clustal Omega was
+installed, so the originally computed conservation table was built on a pairwise pseudo-MSA: each
+homolog aligned to the reference separately and right-padded with gaps (the reference row visibly
+ends in 30 padding gaps). This was found during packaging, when the pipeline's aligner dispatch was
+rebuilt to refuse that fallback unless asked. It is the same artifact that let a `mutability >= 0.20`
+filter admit 92 of 94 positions, which the legacy file reproduces (`tests/test_committed_inputs.py`).
+
+Re-aligning the same 1,082 sequences with MUSCLE 5.3 strengthened the result. Positions are the
+`pore_positions` in `configs/pdua.yaml` (37 and 40); non-pore is the other 92 positions.
+Mutability is `bmcpore.conservation`'s `H / log2(20)`.
+
+| | legacy pseudo-MSA | MUSCLE 5.3 (`-align`) |
+|---|---|---|
+| columns | 124 | 226 |
+| pore mean mutability | 0.6613 | 0.5158 |
+| non-pore mean mutability | 0.5280 | 0.2271 |
+| pore / non-pore ratio | 1.253 | 2.272 |
+| S40 mutability rank | 38/94 | 18/94 |
+| positions with mutability >= 0.20 | 92/94 (97.9%) | 43/94 (45.7%) |
+
+The pseudo-MSA inflates non-pore mutability about 2.3-fold, which compresses the contrast the
+analysis exists to measure; the ratio moves from 1.253 to 2.272. Rosetta ddG values are
+alignment-independent (they come from structures and the scoring function, not from conservation),
+so they are unaffected by this correction. Only quantities derived from the conservation table are
+affected.
+
+Consequence for `scripts/verify_conservation.py`: its r = 1.000000 bar now proves "this code
+computes what the notebook computed", not "these are the right numbers", and it refuses to run on
+`aligned_muscle5.fasta`, because the committed CSV was computed from the pseudo-MSA.
+
+## How `aligned_muscle5.fasta` was produced
+
+Tool: MUSCLE, `muscle -version` printing exactly
+
+```
+muscle 5.3.osxarm64 []
+```
+
+Command, from the repository root, default thread count:
+
+```
+muscle -align inputs/pdua/homologs.fasta -output inputs/pdua/aligned_muscle5.fasta
+```
+
+This took a few minutes on a loaded machine and was run twice; the two outputs were byte-identical.
+Input order and headers are those of `homologs.fasta`; MUSCLE reorders the rows (the reference moves
+from row 0 to row 162), which is why the reference is located by `find_reference_row` and never by
+position. Every sequence is unchanged when gaps are removed.
+
+Not the same as the stage 02 default: with `alignment.super5_above: 1000` in `configs/pdua.yaml`,
+stage 02 would align these 1,082 sequences with `-super5` (an approximate method), which gives a
+different alignment (215 columns, reference at row 60 in a trial run). To regenerate the canonical
+file through the pipeline, raise `super5_above` to at least 1082 for that run.
 
 ## How the set was originally obtained
 
@@ -105,20 +163,9 @@ from 34 homologs is a weaker estimate, not a smaller version of the same one. So
 is kept as data, and the live fetch is kept as the default so that nobody mistakes one for the
 other.
 
-## How stage 01 uses this
+## How stage 01 uses these
 
 The default is the live query. Using the committed set is an explicit opt-in
 (`StageIO(from_file=Path("inputs/pdua/homologs.fasta"))`; the CLI will expose it as `--from-file`), and the stage then
-writes `fetch_meta.json` with `source: committed_file`, this file's path and the input's SHA-256.
+writes `fetch_meta.json` with `source: committed_file`, the file's path and its SHA-256.
 It never presents the committed set as a fresh fetch.
-
-## Read this before treating `aligned.fasta` as a reference alignment
-
-The notebook's own recorded output for the alignment step is `Detected aligner: None -- using
-Biopython pairwise fallback` and `Alignment: 1082 sequences x 124 columns`. **`aligned.fasta` is
-therefore the pairwise "pseudo-MSA", not a MUSCLE or Clustal Omega alignment.** Its signature is
-visible in the file: the reference row is the ungapped 94-residue sequence right-padded with gaps
-to 124 columns. This is the fallback whose compressed mutability distribution motivated the
-restructure (`allow_pairwise_fallback` defaults to `false`). It is shipped because the committed
-conservation table was computed from it and must remain reproducible, not because it is a good
-alignment. Aligning `homologs.fasta` with a real aligner (stage 02) will give a different table.

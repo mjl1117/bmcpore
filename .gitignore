@@ -97,7 +97,7 @@ secrets.*
 
 # ─── Curated fixtures and committed example data allowed back in ─────────────
 !examples/*.fasta
-!inputs/**/*.fasta
+!inputs/*/*.fasta
 !examples/*.sdf
 !examples/*.mdl
 !examples/expected/*
