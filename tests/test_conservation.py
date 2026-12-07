@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "tiny_alignment.fasta"
 
 EXPECTED_COLUMNS = [
     "ref_aa", "msa_col", "n_sequences", "gap_fraction", "n_aa_types", "shannon_H",
-    "mutability", "conservation", "rel_entropy", "observed",
+    "mutability", "conservation", "rel_entropy", "observed", "ref_standard",
 ] + [f"freq_{aa}" for aa in "ACDEFGHIKLMNPQRSTVWY"]
 
 
@@ -130,6 +130,10 @@ def test_all_gap_column_is_marked_unobserved_not_invariant():
     assert row["observed"] is False
     assert pd.isna(row["mutability"])      # NOT 0.0
     assert pd.isna(row["conservation"])    # 1 - NaN, not "perfectly conserved"
+    # H == 0.0 is the signature of a perfectly conserved column: must be NaN too
+    assert pd.isna(row["shannon_H"])
+    assert pd.isna(row["rel_entropy"])
+    assert row["n_aa_types"] == 0          # counts stay numeric
     assert row["gap_fraction"] == pytest.approx(1.0)
 
 
@@ -137,7 +141,8 @@ def test_all_gap_column_is_marked_unobserved_not_invariant():
 def test_nonstandard_reference_residue_keeps_its_residue_number():
     df = conservation_table(_aln_with_ref_X_at_position_3(), "REF")
     assert 3 in df.index
-    assert df.loc[3, "observed"] is False
+    assert df.loc[3, "observed"] is False       # no standard residue anywhere in the column
+    assert df.loc[3, "ref_standard"] is False   # and the reference residue is not standard
     assert df.loc[3, "ref_aa"] == "X"
     assert df.index.max() == _ref_length      # numbering not shifted
 
@@ -149,7 +154,29 @@ def test_observed_means_homologs_supply_standard_residues_not_ref_is_standard():
     assert df.loc[3, "ref_aa"] == "X"
     assert df.loc[3, "n_sequences"] > 0
     assert df.loc[3, "observed"] is True
-    assert not pd.isna(df.loc[3, "mutability"])
+    assert df.loc[3, "ref_standard"] is False   # independent of observed
+    for col in ("mutability", "conservation", "shannon_H", "rel_entropy"):
+        assert not pd.isna(df.loc[3, col])
+
+
+def test_ref_standard_true_for_standard_residues_and_independent_of_observed():
+    df = conservation_table(_aln_with_all_gap_column(), "REF")
+    assert df.loc[1, "ref_standard"] is True
+    assert df.loc[1, "observed"] is True
+    # all-gap column: REF is X there -> neither flag
+    assert df.loc[_the_gap_position, "ref_standard"] is False
+    assert df.loc[_the_gap_position, "observed"] is False
+    # standard reference residue over an otherwise empty column: ref_standard
+    # True while the column holds only the reference's own residue (observed
+    # via the reference itself, n_sequences == 1)
+    recs = _tiny()
+    aln = _set_column(recs, _GAP_COL, recs[0][1][_GAP_COL] + "-" * (len(recs) - 1))
+    row = conservation_table(aln, "REF").loc[_the_gap_position]
+    assert row["ref_standard"] is True and row["observed"] is True and row["n_sequences"] == 1
+    # every row's flag matches its ref_aa
+    full = conservation_table(_tiny(), "REF")
+    assert all(r is (a in "ACDEFGHIKLMNPQRSTVWY") for r, a in zip(full["ref_standard"], full["ref_aa"]))
+    assert full["ref_standard"].all()
 
 
 def test_single_standard_residue_makes_a_position_observed_and_invariant():
@@ -172,9 +199,17 @@ def test_observed_is_true_exactly_where_n_sequences_positive():
 
 
 # ── conservation_table: types ────────────────────────────────────────────────
-def test_table_is_json_serialisable():
+def test_table_survives_a_json_dumps_round_trip_including_nan():
+    """Guards only that the table (NaN rows included) can be json-dumped at all.
+    It does NOT detect numpy.int64 leakage: pandas to_dict(orient="records")
+    already converts int64 to int, so that claim belongs to
+    test_cells_are_python_bool_and_int_not_numpy."""
+    rec_nan = conservation_table(_aln_with_all_gap_column(), "REF").reset_index().to_dict(orient="records")
+    assert any(pd.isna(r["mutability"]) for r in rec_nan)  # NaN really present
+    back = json.loads(json.dumps(rec_nan))
+    assert len(back) == len(rec_nan)
     df = conservation_table(_tiny(), "REF")
-    json.dumps(df.reset_index().to_dict(orient="records"))  # numpy.int64 would raise
+    assert json.loads(json.dumps(df.reset_index().to_dict(orient="records")))
 
 
 def test_records_hold_only_native_python_scalars():
@@ -187,9 +222,12 @@ def test_records_hold_only_native_python_scalars():
 
 
 def test_cells_are_python_bool_and_int_not_numpy():
+    """Owns the numpy claim: cell values read via iterrows are Python bool/int,
+    never numpy.bool_/numpy.int64 (the to_dict boundary hides int64 leaks)."""
     df = conservation_table(_aln_with_all_gap_column(), "REF")
     for _, row in df.iterrows():
         assert type(row["observed"]) is bool
+        assert type(row["ref_standard"]) is bool
         assert type(row["n_sequences"]) is int
         assert type(row["msa_col"]) is int
 

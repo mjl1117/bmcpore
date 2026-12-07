@@ -76,7 +76,7 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
     DataFrame indexed by ``residue_num`` (1-based position in the ungapped
     reference), one row per reference residue, with columns ``ref_aa, msa_col,
     n_sequences, gap_fraction, n_aa_types, shannon_H, mutability, conservation,
-    rel_entropy, observed`` and ``freq_<AA>`` for the 20 standard residues.
+    rel_entropy, observed, ref_standard`` and ``freq_<AA>`` for the 20 standard residues.
 
     Conventions
     -----------
@@ -88,13 +88,19 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
       ``X`` keeps its residue number.
     * ``n_sequences`` counts standard residues in the column (the reference
       included); frequencies are over those only.
-    * ``observed`` is ``n_sequences > 0``.  Where it is False the column was
-      never seen, so ``mutability`` and ``conservation`` are ``NaN`` (not 0.0 /
-      1.0: unseen is not invariant).  ``shannon_H`` and ``rel_entropy`` keep the
-      notebook's values (0.0) there; consult ``observed`` before using them.
+    * ``observed`` is ``n_sequences > 0``: does the *column* hold any standard
+      residue.  Where it is False the column was never seen, so ``shannon_H``,
+      ``rel_entropy``, ``mutability`` and ``conservation`` are all ``NaN``
+      (unseen is not invariant; the notebook wrote 0.0 here, which read as
+      perfectly conserved, and this deliberately deviates from it).
+      ``n_sequences`` and ``n_aa_types`` stay numeric (0).
+    * ``ref_standard`` is True when the *reference residue* is one of the 20
+      standard amino acids.  It is independent of ``observed``: an ``X`` in
+      the reference over a populated column is ``observed`` but not
+      ``ref_standard`` (valid scores, unmutatable reference residue).
     * ``mutability = H / log2(20)``; ``conservation = 1 - mutability``.
 
-    ``observed`` is an object column of Python ``bool``; ``n_sequences`` and
+    ``observed`` and ``ref_standard`` are object columns of Python ``bool``; ``n_sequences`` and
     ``msa_col`` hold Python ``int`` values, so ``to_dict`` output is JSON-safe.
     ``mutability`` is a plain float column with ``NaN`` for unobserved rows
     (``json.dumps`` writes ``NaN``); no pandas ``NA`` is used.
@@ -124,11 +130,15 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
         resnum += 1
         col_data = "".join(aln_matrix[:, col_idx])
         freqs = column_frequencies(col_data)
-        H = float(shannon_entropy(freqs))
-        kl = float(relative_entropy(freqs))
         n_obs = sum(1 for c in col_data if c in STANDARD_AAS)
         observed = n_obs > 0
-        mutability = float(H / np.log2(N_AAS)) if observed else float("nan")
+        # An all-zero frequency vector gives H == 0.0 and KL == 0.0, which is
+        # the signature of a perfectly conserved column; an unseen column must
+        # not look like one, so every derived score is NaN there.
+        nan = float("nan")
+        H = float(shannon_entropy(freqs)) if observed else nan
+        kl = float(relative_entropy(freqs)) if observed else nan
+        mutability = float(H / np.log2(N_AAS)) if observed else nan
         row = {
             "residue_num": resnum,
             "ref_aa": ref_aa,
@@ -141,10 +151,12 @@ def conservation_table(records: list[tuple[str, str]], ref_accession: str) -> pd
             "conservation": 1.0 - mutability,
             "rel_entropy": kl,
             "observed": bool(observed),
+            "ref_standard": ref_aa in STANDARD_AAS,
         }
         for aa, f in freqs.items():
             row[f"freq_{aa}"] = float(f)
         rows.append(row)
     df = pd.DataFrame(rows).set_index("residue_num")
-    df["observed"] = df["observed"].astype(object)  # keep Python bool, not numpy.bool_
+    for flag in ("observed", "ref_standard"):
+        df[flag] = df[flag].astype(object)  # keep Python bool, not numpy.bool_
     return df
