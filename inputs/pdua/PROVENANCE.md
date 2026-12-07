@@ -74,6 +74,13 @@ stage 02 writes an `aligned.fasta` that is **byte-identical** to `aligned_muscle
 reference at row 162, `fallback_used: False`). `tests/test_committed_inputs.py` checks exactly that
 (`pytest -m slow`, about five minutes, deselected by default).
 
+Byte-identity is expected only for the recorded MUSCLE build (`muscle 5.3.osxarm64 []`) on an
+equivalent platform: a different MUSCLE build or CPU architecture may produce different bytes from
+the same input, and a `pytest -m slow` mismatch elsewhere is a difference in the aligner build, not
+evidence that the committed file is wrong. The platform-independent check is the scientific one: the
+conservation figures in the table above, which `tests/test_committed_inputs.py` recomputes from the
+committed alignment on every default run.
+
 An earlier value, `super5_above: 1000`, made stage 02 silently choose MUSCLE's approximate `-super5`
 for this set, giving a different alignment (215 columns, reference at row 60) with no warning. The
 config now carries a comment explaining the trade-off, and a fast test pins that `super5_above` is at

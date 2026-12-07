@@ -490,6 +490,101 @@ def test_s02_dry_run_runs_nothing_and_writes_nothing(aln, homologs, tmp_path):
     assert res.meta["dry_run"] is True and res.meta["would_run"] is True and res.outputs == []
 
 
+# ── stage 02 dry run: a question, not an attempt (no patching of the aligner functions) ──
+
+@pytest.fixture
+def run_spy(monkeypatch):
+    """Spy at the real seam: every subprocess.run issued through bmcpore.align."""
+    import subprocess as sp
+
+    calls, real = [], sp.run
+
+    def spy(cmd, *a, **k):
+        calls.append(list(cmd))
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr("bmcpore.align.subprocess.run", spy)
+    return calls
+
+
+@pytest.fixture
+def path_with_fake_muscle(tmp_path, monkeypatch):
+    """PATH holds only a fake `muscle` that records being executed, so any launch is visible."""
+    bindir, marker = tmp_path / "bin", tmp_path / "muscle_was_executed"
+    bindir.mkdir()
+    exe = bindir / "muscle"
+    exe.write_text(f"#!/bin/sh\n: > {marker}\necho 'muscle 5.3.fake []'\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    return marker
+
+
+@pytest.fixture
+def empty_path(tmp_path, monkeypatch):
+    d = tmp_path / "emptybin"
+    d.mkdir()
+    monkeypatch.setenv("PATH", str(d))
+
+
+def test_s02_dry_run_starts_no_subprocess_not_even_a_version_probe(
+    homologs, tmp_path, run_spy, path_with_fake_muscle
+):
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert run_spy == [], f"dry run launched {run_spy}"
+    assert not path_with_fake_muscle.exists()
+    assert res.meta["dry_run"] is True and res.meta["would_run"] is True and res.outputs == []
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != "bin") == ["homologs.fasta"]
+
+
+def test_s02_dry_run_with_no_aligner_returns_a_blocked_plan_instead_of_raising(
+    homologs, tmp_path, run_spy, empty_path
+):
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is False and res.outputs == []
+    assert res.meta["would_run"] is False
+    assert "allow_pairwise_fallback" in res.meta["blocked_by"]
+    assert run_spy == []
+
+
+def test_s02_dry_run_with_no_aligner_but_fallback_allowed_plans_the_fallback(
+    homologs, tmp_path, run_spy, empty_path
+):
+    res = s02.run(make_cfg(fallback=True), StageIO(tmp_path, dry_run=True))
+    assert res.meta["would_run"] is True and "blocked_by" not in res.meta
+    assert res.meta["fallback_would_be_used"] is True
+    assert run_spy == []
+
+
+def test_s02_dry_run_on_current_output_says_nothing_to_do_even_with_no_aligner_installed(
+    aln, homologs, tmp_path, monkeypatch, run_spy
+):
+    s02.run(make_cfg(), StageIO(tmp_path))  # produce a current output with the patched aligner
+    monkeypatch.undo()                        # now remove every patch: the machine has no aligner
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr("bmcpore.align.subprocess.run", lambda cmd, *a, **k: run_spy.append(cmd))
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is True and res.meta["would_run"] is False
+    assert res.outputs == [tmp_path / "aligned.fasta", tmp_path / "align_meta.json"]
+    assert "not checked" in res.meta["tool_check"]
+    assert run_spy == []
+
+
+def test_s02_dry_run_never_treats_a_recorded_unknown_version_as_current(
+    aln, homologs, tmp_path, monkeypatch, run_spy
+):
+    aln.version = "unknown"
+    s02.run(make_cfg(), StageIO(tmp_path))
+    monkeypatch.undo()
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is False and "version" in res.meta["rerun_reason"]
+    assert "blocked_by" in res.meta  # and, with no aligner, it is reported rather than raised
+
+
 def test_s02_dry_run_on_current_stage_reports_skipped(aln, homologs, tmp_path):
     s02.run(make_cfg(), StageIO(tmp_path))
     res = s02.run(make_cfg(), StageIO(tmp_path, dry_run=True))

@@ -13,12 +13,15 @@ Each stage module defines ``STAGE`` (its registry key, e.g. ``"02_align"``) and:
   just builds a ``StageIO`` and calls ``run``.
 * Fresh output is a no-op: the stage checks ``is_current()`` and returns
   ``StageResult(skipped=True, outputs=[existing paths])``. ``force`` skips that check.
-* ``dry_run`` writes nothing and starts no network request or aligner. It
-  returns ``skipped=True`` when the output is current, otherwise
-  ``skipped=False``; in both cases ``meta`` carries ``dry_run=True`` and
-  ``would_run``. Invariant: ``StageResult.outputs`` lists only files that exist,
-  so a dry run that would write returns ``outputs=[]`` and puts the planned
-  paths in ``meta["would_write"]``.
+* ``dry_run`` is a question, not an attempt: it writes nothing and starts no network request or
+  subprocess (an aligner is never launched, not even for a version probe). It returns
+  ``skipped=True`` when the output is current, otherwise ``skipped=False``; in both cases ``meta``
+  carries ``dry_run=True`` and ``would_run``. A dry run never raises because a tool is missing: if
+  the work could not start (for stage 02, no aligner and no fallback opt-in) it returns
+  ``would_run=False`` with the reason in ``meta["blocked_by"]``. Because tools are not probed,
+  currency is judged against the tools recorded in the existing manifest, and ``meta["tool_check"]``
+  says so. Invariant: ``StageResult.outputs`` lists only files that exist, so a dry run that
+  would write returns ``outputs=[]`` and puts the planned paths in ``meta["would_write"]``.
 * The manifest is written last and is the commit marker: a stage deletes the
   old manifest before replacing outputs, so a crash never leaves a manifest
   vouching for different bytes.

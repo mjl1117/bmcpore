@@ -177,7 +177,12 @@ import shutil  # noqa: E402
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("muscle") is None, reason="muscle not on PATH")
 def test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte(tmp_path):
-    """End to end: stage 01 from the committed set, stage 02 with configs/pdua.yaml, real MUSCLE."""
+    """End to end: stage 01 from the committed set, stage 02 with configs/pdua.yaml, real MUSCLE.
+
+    Byte-identity holds only for MUSCLE 5.3.osxarm64; a mismatch on another build or platform is an
+    aligner difference, not a corrupt committed file (see PROVENANCE.md; the conservation figures
+    are the portable check).
+    """
     from bmcpore.stages import s02_align
 
     cfg = load_config(CONFIGS / "pdua.yaml")
@@ -187,3 +192,10 @@ def test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byt
     assert res.meta["fallback_used"] is False and res.meta["mode"] == "align"
     assert res.meta["alignment_length"] == 226 and res.meta["reference_row"] == 162
     assert (tmp_path / "aligned.fasta").read_bytes() == MUSCLE.read_bytes()
+
+
+def test_provenance_says_byte_identity_is_build_and_platform_specific():
+    text = " ".join((INPUTS / "PROVENANCE.md").read_text().split())
+    assert "Byte-identity is expected only for the recorded MUSCLE build" in text
+    assert "not evidence that the committed file is wrong" in text
+    assert "platform-independent check is the scientific one" in text
