@@ -17,8 +17,17 @@ class ConfigError(ValueError):
 class ProteinCfg:
     name: str
     uniprot: str
-    uniref_cluster: str
+    uniref_cluster: str | None
     length: int
+
+
+@dataclass(frozen=True)
+class BackMutationCfg:
+    """Revert a crystallised mutation to wild type (YAML keys: position, from, to)."""
+
+    position: int
+    from_aa: str = field(metadata={"key": "from"})
+    to_aa: str = field(metadata={"key": "to"})
 
 
 @dataclass(frozen=True)
@@ -26,6 +35,7 @@ class StructureCfg:
     pdb_id: str
     wt_pdb: str
     n_chains: int
+    back_mutations: list[BackMutationCfg]
 
 
 @dataclass(frozen=True)
@@ -44,7 +54,7 @@ class ConservationCfg:
 class TargetsCfg:
     selection: str
     quantile: float
-    min_admitted_warn: float
+    max_admitted_fraction: float
 
 
 @dataclass(frozen=True)
@@ -88,23 +98,29 @@ def _build(cls: type, data: Any, path: str) -> Any:
     hints = get_type_hints(cls)
     fields = {f.name: f for f in dataclasses.fields(cls)}
     prefix = f"{path}." if path else ""
+    keymap = {f.metadata.get("key", n): n for n, f in fields.items()}
     for key in data:
-        if key not in fields:
+        if key not in keymap:
             raise ConfigError(f"unknown key: {prefix}{key}")
     kwargs = {}
     for name, f in fields.items():
         required = f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
-        if name not in data:
+        key = f.metadata.get("key", name)
+        if key not in data:
             if required:
-                raise ConfigError(f"missing required key: {prefix}{name}")
+                raise ConfigError(f"missing required key: {prefix}{key}")
             continue
-        kwargs[name] = _convert(hints[name], data[name], f"{prefix}{name}")
+        kwargs[name] = _convert(hints[name], data[key], f"{prefix}{key}")
     return cls(**kwargs)
 
 
 def _convert(tp: Any, value: Any, path: str) -> Any:
     if dataclasses.is_dataclass(tp):
         return _build(tp, value, path)
+    if value is None:
+        if type(None) in get_args(tp):
+            return None
+        raise ConfigError(f"{path}: null not allowed")
     if get_origin(tp) is list:
         if not isinstance(value, list):
             raise ConfigError(f"{path}: expected a list")

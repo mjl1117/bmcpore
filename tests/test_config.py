@@ -10,11 +10,11 @@ from .conftest import CONFIGS
 MINIMAL = {
     "regime": "test",
     "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "length": 10},
-    "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6},
+    "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6, "back_mutations": []},
     "pore_positions": [1, 2],
     "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 1000},
     "conservation": {"gap_threshold": 0.5},
-    "targets": {"selection": "quantile", "quantile": 0.5, "min_admitted_warn": 0.1},
+    "targets": {"selection": "quantile", "quantile": 0.5, "max_admitted_fraction": 0.1},
     "rosetta": {"score_function": "ref2015", "repack_radius": 8.0},
     "ligands": [{"name": "12PD", "cid": 259994}],
 }
@@ -38,7 +38,7 @@ def _flat_keys(d, prefix=""):
         out.add(path)
         if isinstance(v, dict):
             out |= _flat_keys(v, path + ".")
-        elif isinstance(v, list):
+        elif isinstance(v, list) and k != "back_mutations":  # variable-length data list
             for item in v:
                 if isinstance(item, dict):
                     out |= _flat_keys(item, path + "[].")
@@ -100,3 +100,25 @@ def test_pduj_config_values():
 def test_no_absolute_paths_in_configs():
     for p in CONFIGS.glob("*.yaml"):
         assert "/Users/" not in p.read_text()
+
+
+def test_pduj_fixes():
+    c = load_config(CONFIGS / "pduj.yaml")
+    assert c.protein.uniprot == "P0DUV5"
+    assert c.protein.uniref_cluster is None
+    assert c.targets.max_admitted_fraction == 0.90
+    (bm,) = c.structure.back_mutations
+    assert (bm.position, bm.from_aa, bm.to_aa) == (25, "A", "K")
+    assert c.structure.wt_pdb == "inputs/WT_PduJ.pdb"
+
+
+def test_pdua_back_mutations_empty_and_wt_path():
+    c = load_config(CONFIGS / "pdua.yaml")
+    assert c.structure.back_mutations == []
+    assert c.structure.wt_pdb == "inputs/WT_3NGK.pdb"
+
+
+def test_old_field_name_rejected(tmp_path):
+    bad = {**MINIMAL, "targets": {"selection": "quantile", "quantile": 0.5, "min_admitted_warn": 0.1}}
+    with pytest.raises(ConfigError, match="unknown key: targets.min_admitted_warn"):
+        load_config(_write(tmp_path, bad))

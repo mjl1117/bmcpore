@@ -1,7 +1,7 @@
-# Exact pins verified under Python 3.11.11 on osx-arm64 (conda env pyrosetta_env).
-# Test result: NOT YET RECORDED for the full suite; pins reflect the verified
-# analysis environment. muscle 5.3 and clustalo 1.2.4 are external binaries
-# (see env/base.yml), not pip packages.
+# Exact pins for the analysis environment (Python 3.11.11, osx-arm64, conda env pyrosetta_env).
+# The test suite itself was run in conda env membrane-image, Python 3.11.15, NOT in
+# pyrosetta_env (which lacks pytest); package versions there were not checked against
+# these pins. muscle 5.3 and clustalo 1.2.4 are external binaries (see env/base.yml).
 biopython==1.86
 pandas==3.0.1
 numpy==2.4.3
