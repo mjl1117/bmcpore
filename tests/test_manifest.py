@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 
+import numpy as np
 import pytest
 
 from bmcpore.io.manifest import is_current, write_manifest
@@ -134,7 +135,6 @@ def test_is_current_false_when_manifest_is_binary_garbage(files):
 
 
 def test_numpy_scalar_params_are_normalised_to_native(files):
-    np = pytest.importorskip("numpy")
     out, inp = files
     params = {"n": np.int64(3), "f": np.float32(0.5), "flag": np.bool_(True)}
     path = write_manifest(out, [inp], params, TOOLS)
@@ -156,3 +156,15 @@ def test_is_current_false_for_unserialisable_param(files):
     out, inp = files
     _fresh(files)
     assert not is_current(out, [inp], {"p": object()}, TOOLS)
+
+
+def test_failed_write_leaves_no_tmp_file(files, monkeypatch):
+    out, inp = files
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("bmcpore.io.manifest.os.replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        write_manifest(out, [inp], PARAMS, TOOLS)
+    assert sorted(p.name for p in out.parent.iterdir()) == ["i.fasta", "o.csv"]

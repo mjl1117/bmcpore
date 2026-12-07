@@ -2,7 +2,7 @@ import csv
 
 import pytest
 
-from bmcpore.io.checkpoint import RowCheckpoint
+from bmcpore.io.checkpoint import CheckpointError, RowCheckpoint
 
 FIELDS = ["residue_num", "wt_aa", "mut_aa", "ddg", "chain"]
 KEYS = ("residue_num", "mut_aa")
@@ -155,3 +155,66 @@ def test_values_with_commas_and_quotes_round_trip(tmp_path):
     cp = RowCheckpoint(p, KEYS, FIELDS)
     cp.append(_row(5, "A", wt='a,"b"'))
     assert next(RowCheckpoint(p, KEYS, FIELDS).rows())["wt_aa"] == 'a,"b"'
+
+
+HEADER = ",".join(FIELDS) + "\n"
+GOOD37 = "37,G,A,1.5,A\n"
+GOOD39 = "39,G,C,2.5,A\n"
+
+
+@pytest.mark.parametrize(
+    "bad, lineno",
+    [
+        ("38,G,\n", 3),  # short row, newline-terminated, mid-file
+        ("38,G,C,1.0,A,EXTRA\n", 3),  # over-long row, mid-file
+    ],
+)
+def test_malformed_midfile_row_raises_typed_error_naming_file_and_line(tmp_path, bad, lineno):
+    p = tmp_path / "c.csv"
+    p.write_text(HEADER + GOOD37 + bad + GOOD39)
+    for op in (lambda c: c.done_keys(), lambda c: list(c.rows()), lambda c: c.append(_row(40, "A"))):
+        with pytest.raises(CheckpointError) as exc:
+            op(RowCheckpoint(p, KEYS, FIELDS))
+        assert str(p) in str(exc.value)
+        assert f"line {lineno}" in str(exc.value)
+    assert p.read_text() == HEADER + GOOD37 + bad + GOOD39  # never modified
+
+
+def test_malformed_final_newline_terminated_row_raises(tmp_path):
+    p = tmp_path / "c.csv"
+    p.write_text(HEADER + GOOD37 + "38,G,\n")
+    with pytest.raises(CheckpointError, match="line 3"):
+        RowCheckpoint(p, KEYS, FIELDS).done_keys()
+
+
+def test_checkpoint_error_is_a_value_error():
+    assert issubclass(CheckpointError, ValueError)
+
+
+def test_header_mismatch_error_names_file_and_line(tmp_path):
+    p = tmp_path / "c.csv"
+    RowCheckpoint(p, KEYS, FIELDS).append(_row(1, "A"))
+    with pytest.raises(CheckpointError, match="line 1") as exc:
+        RowCheckpoint(p, KEYS, ["residue_num", "mut_aa"]).done_keys()
+    assert str(p) in str(exc.value)
+
+
+def test_unterminated_quote_after_embedded_newline_raises_not_swallowed(tmp_path):
+    """Kill after a newline inside a quoted field: full field count, but the row is not complete."""
+    p = tmp_path / "c.csv"
+    p.write_text(HEADER + GOOD37 + '38,G,C,1.0,"A\n')
+    with pytest.raises(CheckpointError, match="line"):
+        RowCheckpoint(p, KEYS, FIELDS).done_keys()
+    with pytest.raises(CheckpointError):
+        RowCheckpoint(p, KEYS, FIELDS).append(_row(40, "A"))
+    assert p.read_text() == HEADER + GOOD37 + '38,G,C,1.0,"A\n'
+
+
+def test_embedded_newline_in_complete_quoted_field_round_trips(tmp_path):
+    p = tmp_path / "c.csv"
+    cp = RowCheckpoint(p, KEYS, FIELDS)
+    cp.append(_row(1, "A", wt="a\nb"))
+    cp.append(_row(2, "A"))
+    cp2 = RowCheckpoint(p, KEYS, FIELDS)
+    assert [r["wt_aa"] for r in cp2.rows()] == ["a\nb", "G"]
+    assert cp2.done_keys() == {(1, "A"), (2, "A")}

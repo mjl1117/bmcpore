@@ -8,6 +8,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
+class CheckpointError(ValueError):
+    """A checkpoint file has a malformed header or row.
+
+    The message names the file and the line number (for a multi-line quoted
+    row, the line on which the row ends). Subclasses ``ValueError``.
+    """
+
+
 def _coerce(value: Any) -> int | str:
     """Return ``int(value)`` when it parses as an integer, else ``str(value)``.
 
@@ -53,17 +61,34 @@ class RowCheckpoint:
         return raw[:cut].decode("utf-8"), cut
 
     def _records(self) -> list[list[str]]:
-        """Parse trusted records (header excluded); verify header; drop short rows."""
+        """Parse and validate the file; return body records (header excluded).
+
+        Only newline-terminated text is considered, so a final line cut short
+        by a kill is ignored (and removed by the next ``append``). Every
+        complete record, wherever it sits, must match the header's field count
+        and be validly quoted; otherwise ``CheckpointError`` names the file and
+        line. A kill inside a quoted field that contains a newline is reported
+        the same way rather than guessed at: repair the file by hand.
+        """
         text, _ = self._complete_text()
-        records = list(csv.reader(io.StringIO(text, newline="")))
-        if not records:
-            return []
-        if records[0] != self.fieldnames:
-            raise ValueError(f"{self.path}: header {records[0]!r} does not match fieldnames {self.fieldnames!r}")
-        body = records[1:]
-        if body and len(body[-1]) != len(self.fieldnames):
-            body.pop()
-        return body
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        records: list[list[str]] = []
+        try:
+            for rec in reader:
+                if not records:
+                    if rec != self.fieldnames:
+                        raise CheckpointError(
+                            f"{self.path}: line {reader.line_num}: header {rec!r} does not match fieldnames {self.fieldnames!r}"
+                        )
+                elif len(rec) != len(self.fieldnames):
+                    raise CheckpointError(
+                        f"{self.path}: line {reader.line_num}: malformed row has {len(rec)} fields, "
+                        f"expected {len(self.fieldnames)}: {rec!r}"
+                    )
+                records.append(rec)
+        except csv.Error as exc:
+            raise CheckpointError(f"{self.path}: line {reader.line_num}: invalid CSV ({exc})") from exc
+        return records[1:]
 
     def _key_of(self, row: dict) -> tuple:
         return tuple(_coerce(row[k]) for k in self.key_fields)
@@ -79,7 +104,7 @@ class RowCheckpoint:
         return set(self._keys)
 
     def append(self, row: dict) -> None:
-        """Durably append ``row``; raise ``ValueError`` on a duplicate key or malformed row."""
+        """Durably append ``row``; raise ``ValueError`` on a duplicate key or a row not matching fieldnames, and ``CheckpointError`` if the existing file is malformed."""
         if set(row) != set(self.fieldnames):
             raise ValueError(f"row fields {sorted(row)} do not match fieldnames {sorted(self.fieldnames)}")
         if self._keys is None:

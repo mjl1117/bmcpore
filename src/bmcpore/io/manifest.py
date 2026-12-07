@@ -43,9 +43,13 @@ def _default(obj: Any) -> Any:
 
 
 def _canonical(name: str, value: dict) -> dict:
-    """Round-trip ``value`` through sorted-key JSON so comparison is order- and type-stable."""
+    """Round-trip ``value`` through JSON so numpy scalars become native and tuples become lists.
+
+    Key order is irrelevant to the later dict comparison; the on-disk order is
+    set by ``sort_keys`` in ``write_manifest``.
+    """
     try:
-        return json.loads(json.dumps(value, sort_keys=True, default=_default))
+        return json.loads(json.dumps(value, default=_default))
     except TypeError as exc:
         raise TypeError(f"{name}: {exc}") from exc
 
@@ -70,8 +74,12 @@ def write_manifest(output: Path, inputs: list[Path], params: dict, tools: dict) 
     }
     path = _manifest_path(Path(output))
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
 
 
