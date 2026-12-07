@@ -23,8 +23,9 @@ PDUA_FASTA = (
 class FakeResp:
     """Just enough of requests.Response for uniprot._stream."""
 
-    def __init__(self, status=200, chunks=(), fail_after=None):
+    def __init__(self, status=200, chunks=(), fail_after=None, headers=None):
         self.status_code = status
+        self.headers = headers or {}
         self._chunks = list(chunks)
         self._fail_after = fail_after
         self.closed = False
@@ -167,6 +168,36 @@ def test_records_survive_chunk_boundaries_inside_a_multibyte_character(fake_get)
     fake_get(FakeResp(chunks=[body[:cut], body[cut:]]))
     out = fetch_cluster_members("UniRef50_X", exclude="Z", max_seqs=None)
     assert out == [("A desc é", "ACDE"), ("B", "FGHI")]
+
+
+# ── provenance: what was asked and which UniProt release answered ─────────────
+
+def test_cluster_fetch_reports_release_and_resolved_query_through_info(fake_get):
+    fake_get(FakeResp(chunks=[b">A\nAC\n"], headers={"X-UniProt-Release": "2026_04"}))
+    info = {}
+    fetch_cluster_members("UniRef50_P0A1C7", exclude="P0A1C7", max_seqs=None, info=info)
+    assert info["release"] == "2026_04"
+    assert info["query"] == "(uniref_cluster_50:UniRef50_P0A1C7) NOT (accession:P0A1C7)"
+    assert info["n_raw_hits"] == 1
+
+
+def test_info_raw_hit_count_is_taken_before_the_max_seqs_cap(fake_get):
+    fake_get(FakeResp(chunks=[b">A\nAC\n>B\nDE\n>C\nFG\n"], headers={"X-UniProt-Release": "2026_04"}))
+    info = {}
+    out = fetch_cluster_members("UniRef50_X", exclude="Z", max_seqs=2, info=info)
+    assert len(out) == 2 and info["n_raw_hits"] == 3
+
+
+def test_missing_release_header_is_recorded_as_none_not_guessed(fake_get):
+    fake_get(FakeResp(chunks=[b">A\nAC\n"]))
+    info = {}
+    fetch_cluster_members("UniRef50_X", exclude="Z", max_seqs=None, info=info)
+    assert info["release"] is None
+
+
+def test_info_is_optional(fake_get):
+    fake_get(FakeResp(chunks=[b">A\nAC\n"]))
+    assert fetch_cluster_members("UniRef50_X", exclude="Z", max_seqs=None) == [("A", "AC")]
 
 
 # ── input validation: identifiers go into a URL / query ───────────────────────

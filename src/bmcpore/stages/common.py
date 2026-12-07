@@ -1,6 +1,8 @@
 """The ``io`` argument every stage's ``run()`` receives, and helpers shared by all stages."""
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,18 +17,28 @@ class StageIO:
     ``force``    run even when the output is current (CLI ``--force``).
     ``dry_run``  decide and report, but write nothing and touch no network or
                  aligner (CLI ``--dry-run``).
+    ``from_file`` explicit opt-in (CLI ``--from-file``) for stage 01 to use a
+                 committed homolog FASTA instead of the live UniProt query.
+                 ``None`` (the default) means the live query; a committed file
+                 is never preferred silently. Other stages ignore it.
     """
 
     out_dir: Path
     force: bool = False
     dry_run: bool = False
+    from_file: Path | None = None
 
     @classmethod
     def for_regime(
-        cls, cfg: RegimeConfig, root: Path = Path("out"), force: bool = False, dry_run: bool = False
+        cls,
+        cfg: RegimeConfig,
+        root: Path = Path("out"),
+        force: bool = False,
+        dry_run: bool = False,
+        from_file: Path | None = None,
     ) -> "StageIO":
         """Build the default ``StageIO`` with ``out_dir = root / cfg.regime``."""
-        return cls(out_dir=Path(root) / cfg.regime, force=force, dry_run=dry_run)
+        return cls(out_dir=Path(root) / cfg.regime, force=force, dry_run=dry_run, from_file=from_file)
 
 
 def manifest_path_for(output: Path) -> Path:
@@ -42,3 +54,15 @@ def invalidate(output: Path) -> None:
     replaced; the manifest is written last and is the commit marker.
     """
     manifest_path_for(output).unlink(missing_ok=True)
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Write ``data`` as sorted, indented JSON atomically (temp file, then rename)."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

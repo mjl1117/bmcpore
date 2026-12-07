@@ -7,6 +7,12 @@ So here the fallback runs only when the caller opts in (``allow_fallback``),
 and then stamps ``fallback_used: True`` into the alignment metadata so that it
 can be carried downstream. A tool that is installed but *fails* is always an
 error; it never degrades into the fallback.
+
+Auto-detect order is ``muscle5``, ``muscle``, ``clustalo`` (the notebook tried
+``muscle`` first). The name ``muscle5`` unambiguously denotes a v5 binary, whereas a bare
+``muscle`` may be v3, which has different flags; trying the unambiguous name first means a
+machine with both gets v5. A bare ``muscle`` is still accepted but its version is checked and
+a non-v5 build is refused rather than run with v5 flags.
 """
 from __future__ import annotations
 

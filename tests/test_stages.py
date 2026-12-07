@@ -5,7 +5,9 @@ namespace so these tests are offline; the network-marked test at the bottom runs
 stage 01 against the real service.
 """
 import dataclasses
+import hashlib
 import json
+import logging
 import shutil
 from pathlib import Path
 
@@ -85,8 +87,11 @@ class FakeFetch:
             raise self.exc
         return self.ref
 
-    def fetch_cluster_members(self, cluster_id, exclude, max_seqs):
+    def fetch_cluster_members(self, cluster_id, exclude, max_seqs, info=None):
         self.member_calls.append((cluster_id, exclude, max_seqs))
+        if info is not None:
+            info.update(release="2026_04", n_raw_hits=len(self.members),
+                        query=f"(uniref_cluster_50:{cluster_id}) NOT (accession:{exclude})")
         return list(self.members)
 
 
@@ -102,7 +107,7 @@ def test_s01_writes_reference_first_then_filtered_deduped_homologs(fetch, tmp_pa
     res = s01.run(make_cfg(), StageIO(tmp_path))
     out = tmp_path / "homologs.fasta"
     assert isinstance(res, StageResult) and res.stage == "01_fetch_homologs"
-    assert res.outputs == [out] and res.skipped is False
+    assert res.outputs == [out, tmp_path / "fetch_meta.json"] and res.skipped is False
     recs = read_fasta(out)
     assert recs[0] == (REF_HEADER, REF_SEQ)
     assert [h for h, _ in recs[1:]] == ["tr|A0A111|A0A111_X one", "tr|A0A222|A0A222_X two"]
@@ -115,7 +120,7 @@ def test_s01_second_run_is_a_no_op_and_does_not_touch_the_network(fetch, tmp_pat
     s01.run(make_cfg(), StageIO(tmp_path))
     before = (tmp_path / "homologs.fasta").read_bytes()
     res = s01.run(make_cfg(), StageIO(tmp_path))
-    assert res.skipped is True and res.outputs == [tmp_path / "homologs.fasta"]
+    assert res.skipped is True and res.outputs == [tmp_path / "homologs.fasta", tmp_path / "fetch_meta.json"]
     assert len(fetch.ref_calls) == 1 and len(fetch.member_calls) == 1
     assert (tmp_path / "homologs.fasta").read_bytes() == before
 
@@ -138,14 +143,14 @@ def test_s01_dry_run_fetches_and_writes_nothing(fetch, tmp_path):
     assert list(tmp_path.iterdir()) == []
     assert res.skipped is False and res.outputs == []
     assert res.meta["dry_run"] is True and res.meta["would_run"] is True
-    assert res.meta["would_write"] == [str(tmp_path / "homologs.fasta")]
+    assert res.meta["would_write"] == [str(tmp_path / "homologs.fasta"), str(tmp_path / "fetch_meta.json")]
 
 
 def test_s01_dry_run_on_a_current_stage_reports_skipped(fetch, tmp_path):
     s01.run(make_cfg(), StageIO(tmp_path))
     res = s01.run(make_cfg(), StageIO(tmp_path, dry_run=True))
     assert res.skipped is True and res.meta["would_run"] is False
-    assert res.outputs == [tmp_path / "homologs.fasta"]
+    assert res.outputs == [tmp_path / "homologs.fasta", tmp_path / "fetch_meta.json"]
 
 
 def test_s01_dry_run_with_force_says_it_would_run(fetch, tmp_path):
@@ -203,6 +208,152 @@ def test_s01_crash_before_the_manifest_cannot_leave_a_stale_manifest_claiming_cu
     params = {"uniprot": "P0A1C7", "uniref_cluster": "UniRef50_P0A1C7", "max_seqs": None,
               "reference_length": 30, "len_low": 0.6, "len_high": 1.6}
     assert is_current(out, [], params, {}) is False  # ...and the old manifest no longer vouches for it
+
+
+# ── stage 01: fetch_meta.json and the explicit committed-file opt-in ──────────
+
+def _meta01(tmp_path):
+    return json.loads((tmp_path / "fetch_meta.json").read_text())
+
+
+def test_s01_live_run_writes_fetch_meta_with_release_query_counts_and_source(fetch, tmp_path):
+    res = s01.run(make_cfg(), StageIO(tmp_path))
+    m = _meta01(tmp_path)
+    assert m["source"] == "live"
+    assert m["uniprot_release"] == "2026_04"
+    assert m["query"] == "(uniref_cluster_50:UniRef50_P0A1C7) NOT (accession:P0A1C7)"
+    assert m["n_raw_hits"] == 4 and m["n_kept_homologs"] == 2
+    assert m["uniref_cluster"] == "UniRef50_P0A1C7" and m["reference"] == "P0A1C7"
+    assert m["input_file"] is None
+    assert res.meta["source"] == "live"
+
+
+def test_s01_live_run_says_plainly_how_many_sequences_it_got(fetch, tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger=s01.__name__):
+        s01.run(make_cfg(), StageIO(tmp_path))
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "live" in text and "4 raw hits" in text and "2 kept" in text
+
+
+def test_s01_default_is_the_live_query_never_a_committed_file(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    assert len(fetch.ref_calls) == 1 and len(fetch.member_calls) == 1
+
+
+@pytest.fixture
+def committed(tmp_path):
+    """A committed-style input set plus its sibling PROVENANCE.md, outside the output dir."""
+    d = tmp_path / "inputs" / "pdua"
+    d.mkdir(parents=True)
+    f = d / "homologs.fasta"
+    # reference deliberately NOT first, to prove the stage puts it first
+    write_fasta(f, [HOMOLOGS[0], (REF_HEADER, REF_SEQ), HOMOLOGS[1]])
+    (d / "PROVENANCE.md").write_text("why this is committed\n")
+    return f
+
+
+def test_s01_from_file_uses_the_file_without_any_network(fetch, committed, tmp_path):
+    out = tmp_path / "out"
+    res = s01.run(make_cfg(), StageIO(out, from_file=committed))
+    assert fetch.ref_calls == [] and fetch.member_calls == []
+    recs = read_fasta(out / "homologs.fasta")
+    assert recs[0] == (REF_HEADER, REF_SEQ)
+    assert [h for h, _ in recs[1:]] == [HOMOLOGS[0][0], HOMOLOGS[1][0]]
+    assert res.skipped is False and res.meta["source"] == "committed_file"
+
+
+def test_s01_from_file_meta_never_presents_the_set_as_a_fresh_fetch(fetch, committed, tmp_path):
+    out = tmp_path / "out"
+    s01.run(make_cfg(), StageIO(out, from_file=committed))
+    m = _meta01(out)
+    assert m["source"] == "committed_file"
+    assert m["input_file"] == str(committed)
+    assert m["input_sha256"] == hashlib.sha256(committed.read_bytes()).hexdigest()
+    assert m["provenance"] == str(committed.parent / "PROVENANCE.md")
+    assert m["uniprot_release"] is None and m["query"] is None and m["n_raw_hits"] is None
+    assert m["n_kept_homologs"] == 2
+    assert "not a fresh fetch" in m["note"]
+
+
+def test_s01_from_file_does_not_refilter_or_dedup_the_committed_set(fetch, tmp_path):
+    f = tmp_path / "h.fasta"
+    short = ("tr|S|S_X short", "MQQEAL")  # outside the length window on purpose
+    write_fasta(f, [(REF_HEADER, REF_SEQ), short, ("tr|T|T_X same", REF_SEQ)])
+    s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=f))
+    assert len(read_fasta(tmp_path / "o" / "homologs.fasta")) == 3
+
+
+def test_s01_from_file_logs_that_it_is_committed_data(fetch, committed, tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger=s01.__name__):
+        s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=committed))
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "committed file" in text and "not a live fetch" in text
+
+
+def test_s01_second_from_file_run_is_a_no_op(fetch, committed, tmp_path):
+    io = StageIO(tmp_path / "o", from_file=committed)
+    s01.run(make_cfg(), io)
+    res = s01.run(make_cfg(), io)
+    assert res.skipped is True and res.meta["source"] == "committed_file"
+
+
+def test_s01_switching_between_live_and_file_always_reruns(fetch, committed, tmp_path):
+    out = tmp_path / "o"
+    s01.run(make_cfg(), StageIO(out))
+    assert s01.run(make_cfg(), StageIO(out, from_file=committed)).skipped is False
+    assert _meta01(out)["source"] == "committed_file"
+    assert s01.run(make_cfg(), StageIO(out)).skipped is False
+    assert _meta01(out)["source"] == "live"
+
+
+def test_s01_changed_committed_file_content_reruns(fetch, committed, tmp_path):
+    io = StageIO(tmp_path / "o", from_file=committed)
+    s01.run(make_cfg(), io)
+    write_fasta(committed, [(REF_HEADER, REF_SEQ), HOMOLOGS[1]])
+    assert s01.run(make_cfg(), io).skipped is False
+
+
+def test_s01_missing_or_foreign_fetch_meta_forces_a_rerun(fetch, tmp_path):
+    s01.run(make_cfg(), StageIO(tmp_path))
+    (tmp_path / "fetch_meta.json").unlink()
+    assert s01.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    d = _meta01(tmp_path)
+    d["source"] = "committed_file"
+    (tmp_path / "fetch_meta.json").write_text(json.dumps(d))
+    assert s01.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    assert _meta01(tmp_path)["source"] == "live"
+
+
+def test_s01_from_file_missing_file_is_a_clear_error(fetch, tmp_path):
+    with pytest.raises(FileNotFoundError, match="nope.fasta"):
+        s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=tmp_path / "nope.fasta"))
+    assert not (tmp_path / "o").exists()
+
+
+def test_s01_from_file_without_the_reference_fails_and_writes_nothing(fetch, tmp_path):
+    f = tmp_path / "h.fasta"
+    write_fasta(f, [HOMOLOGS[0], HOMOLOGS[1]])
+    with pytest.raises(ReferenceNotFound):
+        s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=f))
+    assert not (tmp_path / "o").exists()
+
+
+def test_s01_from_file_reference_of_wrong_length_fails(fetch, committed, tmp_path):
+    with pytest.raises(FetchError, match="94.*30"):
+        s01.run(make_cfg(length=94), StageIO(tmp_path / "o", from_file=committed))
+    assert not (tmp_path / "o").exists()
+
+
+def test_s01_from_file_dry_run_reads_and_writes_nothing(fetch, committed, tmp_path):
+    res = s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=committed, dry_run=True))
+    assert not (tmp_path / "o").exists()
+    assert res.meta["would_run"] is True and res.meta["source"] == "committed_file"
+
+
+def test_stageio_for_regime_carries_from_file():
+    io = StageIO.for_regime(make_cfg(), from_file=Path("inputs/pdua/homologs.fasta"))
+    assert io.from_file == Path("inputs/pdua/homologs.fasta")
+    assert StageIO.for_regime(make_cfg()).from_file is None
 
 
 # ── stage 02 ──────────────────────────────────────────────────────────────────
@@ -409,6 +560,32 @@ def test_s02_crash_before_the_manifest_cannot_leave_a_stale_manifest(aln, homolo
     assert s02.run(make_cfg(), StageIO(tmp_path)).skipped is False
 
 
+def test_s02_aligner_crash_with_fallback_allowed_still_fails_and_writes_nothing(homologs, tmp_path, monkeypatch):
+    """Opting in covers a MISSING aligner only; a crashing one must not degrade silently."""
+    monkeypatch.setattr(s02, "detect_aligner", lambda prefs: "muscle")
+    monkeypatch.setattr(s02, "aligner_version", lambda name: "muscle 5.3.osxarm64 []")
+    monkeypatch.setattr("bmcpore.align.detect_aligner", lambda prefs: "muscle")
+    monkeypatch.setattr("bmcpore.align.aligner_version", lambda name: "muscle 5.3.osxarm64 []")
+
+    def crash(cmd, **kw):
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 1, "", "FATAL: boom")
+
+    monkeypatch.setattr("bmcpore.align.subprocess.run", crash)
+    with pytest.raises(AlignmentError, match="boom"):
+        s02.run(make_cfg(fallback=True), StageIO(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["homologs.fasta"]
+
+
+def test_s02_fallback_flag_survives_the_skip_path_and_cannot_be_read_as_false(homologs, tmp_path, monkeypatch):
+    monkeypatch.setattr(s02, "detect_aligner", lambda prefs: None)
+    monkeypatch.setattr("bmcpore.align.detect_aligner", lambda prefs: None)
+    s02.run(make_cfg(fallback=True), StageIO(tmp_path))
+    skipped = s02.run(make_cfg(fallback=True), StageIO(tmp_path))
+    assert skipped.skipped is True and skipped.meta["fallback_used"] is True
+    assert s02.load_align_meta(tmp_path / "align_meta.json")["fallback_used"] is True
+
+
 def test_load_align_meta_rejects_missing_or_non_bool_fallback_flag(tmp_path):
     p = tmp_path / "align_meta.json"
     p.write_text(json.dumps({"aligner": "muscle"}))
@@ -443,4 +620,8 @@ def test_real_stage_01_fetches_pdua_and_its_cluster(tmp_path):
     assert "P0A1C7" in recs[0][0].split()[0].split("|") and len(recs[0][1]) == 94
     assert len(recs) > 10 and res.meta["n_kept"] == len(recs) - 1
     assert all("|P0A1C7|" not in h for h, _ in recs[1:])
+    m = json.loads((tmp_path / "fetch_meta.json").read_text())
+    assert m["source"] == "live" and m["uniprot_release"]  # a real release string, e.g. 2026_04
+    assert m["query"] == "(uniref_cluster_50:UniRef50_P0A1C7) NOT (accession:P0A1C7)"
+    assert m["n_raw_hits"] >= m["n_kept_homologs"] > 0
     assert s01.run(cfg, StageIO(tmp_path)).skipped is True

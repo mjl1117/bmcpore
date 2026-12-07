@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import tempfile
 from pathlib import Path
 
@@ -33,7 +32,7 @@ from bmcpore.align import (
 from bmcpore.config import RegimeConfig, StageResult
 from bmcpore.fasta import read_fasta, write_fasta
 from bmcpore.io import is_current, write_manifest
-from bmcpore.stages.common import StageIO, invalidate
+from bmcpore.stages.common import StageIO, invalidate, write_json
 from bmcpore.stages.s01_fetch_homologs import OUTPUT as INPUT
 from bmcpore.stages.s01_fetch_homologs import STAGE as INPUT_STAGE
 
@@ -65,16 +64,6 @@ def _resolve_tool(cfg: RegimeConfig) -> tuple[str, str]:
             )
         name = FALLBACK_NAME
     return name, aligner_version(name)
-
-
-def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
@@ -140,7 +129,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     io.out_dir.mkdir(parents=True, exist_ok=True)
     invalidate(out)
     write_fasta(out, aligned)
-    _write_json(meta_path, meta)
+    write_json(meta_path, meta)
     write_manifest(out, [inp], params, {"aligner": meta["aligner"], "aligner_version": meta["aligner_version"]})
     return StageResult(
         STAGE, [out, meta_path], skipped=False,

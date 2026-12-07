@@ -39,10 +39,14 @@ def _check_accession(value: str, what: str = "accession") -> str:
     return value
 
 
-def _stream(url: str, params: dict | None = None, what: str = "request") -> Iterator[str]:
+def _stream(
+    url: str, params: dict | None = None, what: str = "request", info: dict | None = None
+) -> Iterator[str]:
     """Yield decoded text chunks from ``url``.
 
-    ``what`` names the thing being fetched for error messages. Transport errors
+    ``what`` names the thing being fetched for error messages. If ``info`` is
+    given, ``info["release"]`` is set to the ``X-UniProt-Release`` response
+    header (``None`` if absent). Transport errors
     and HTTP errors (including failures part-way through the body) are raised as
     :class:`FetchError` with the original exception as ``__cause__``.
     """
@@ -61,6 +65,8 @@ def _stream(url: str, params: dict | None = None, what: str = "request") -> Iter
             resp.raise_for_status()
         except requests.HTTPError as exc:
             raise FetchError(f"{what}: HTTP {resp.status_code} from {url}") from exc
+        if info is not None:
+            info["release"] = resp.headers.get("X-UniProt-Release")
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             for chunk in resp.iter_content(chunk_size=65536):
@@ -95,10 +101,14 @@ def fetch_reference(accession: str) -> Record:
     return header, seq
 
 
-def fetch_cluster_members(cluster_id: str, exclude: str, max_seqs: int | None) -> list[Record]:
+def fetch_cluster_members(
+    cluster_id: str, exclude: str, max_seqs: int | None, info: dict | None = None
+) -> list[Record]:
     """Fetch the UniProtKB members of a UniRef cluster, minus ``exclude``.
 
-    ``max_seqs`` truncates the result (``None`` = no cap). Raises
+    ``max_seqs`` truncates the result (``None`` = no cap). If ``info`` is given
+    it is filled with provenance: ``release`` (UniProt release, or ``None``),
+    ``query`` (the resolved query string) and ``n_raw_hits`` (before the cap). Raises
     :class:`FetchError` when the cluster yields zero sequences, never ``[]``.
     ``ValueError`` for a malformed cluster id or accession, or ``max_seqs < 1``.
     """
@@ -115,10 +125,13 @@ def fetch_cluster_members(cluster_id: str, exclude: str, max_seqs: int | None) -
         "compressed": "false",
     }
     what = f"UniRef cluster {cluster_id}"
-    text = "".join(_stream(f"{UNIPROT_BASE}/uniprotkb/stream", params=params, what=what))
+    stream_info: dict = {}
+    text = "".join(_stream(f"{UNIPROT_BASE}/uniprotkb/stream", params=params, what=what, info=stream_info))
     records = parse_fasta(text)
     if not records:
         raise FetchError(f"{what}: query returned 0 sequences (excluding {exclude})")
+    if info is not None:
+        info.update(release=stream_info.get("release"), query=params["query"], n_raw_hits=len(records))
     if max_seqs is not None:
         records = records[:max_seqs]
     return records
