@@ -2,7 +2,13 @@ regime: pdua
 protein:
   name: PduA
   uniprot: P0A1C7
+  # Deliberately shared: PduA and PduJ are 80.2% identical (73/91 positions) and UniRef50 clusters at 50%,
+  # so they necessarily share one cluster. Author's decision: a shared homolog set is the basis for the
+  # conservation profile of both regimes.
   uniref_cluster: UniRef50_P0A1C7
+  # Identity at which the two paralogs separate; for a later cross-regime divergence analysis.
+  # Not consumed in phase 1; records the author's decision.
+  uniref_divergence_identity: 0.90
   length: 94
 structure:
   pdb_id: 3NGK

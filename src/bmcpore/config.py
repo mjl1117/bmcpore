@@ -18,6 +18,7 @@ class ProteinCfg:
     name: str
     uniprot: str
     uniref_cluster: str | None
+    uniref_divergence_identity: float
     length: int
 
 
@@ -35,7 +36,7 @@ class StructureCfg:
     pdb_id: str
     wt_pdb: str
     n_chains: int
-    back_mutations: list[BackMutationCfg]
+    back_mutations: list[BackMutationCfg] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -126,9 +127,29 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
             raise ConfigError(f"{path}: expected a list")
         (inner,) = get_args(tp)
         return [_convert(inner, v, f"{path}[{i}]") for i, v in enumerate(value)]
+    scalars = [t for t in (get_args(tp) or (tp,)) if t is not type(None)]
+    for t in scalars:
+        if _is_instance(value, t):
+            break
+    else:
+        names = " or ".join(t.__name__ for t in scalars)
+        raise ConfigError(f"{path}: expected {names}, got {type(value).__name__} ({value!r})")
+    # This literal exists only to REJECT machine-specific absolute paths, which keeps the
+    # code machine-independent; it is deliberately exempt from the "no /Users/" rule.
     if isinstance(value, str) and "/Users/" in value:
         raise ConfigError(f"{path}: absolute path containing /Users/ is not allowed")
     return value
+
+
+def _is_instance(value: Any, t: type) -> bool:
+    """Strict scalar check: bool is never an int/float; int is acceptable for float."""
+    if t is bool:
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if t is float:
+        return isinstance(value, (int, float))
+    return isinstance(value, t)
 
 
 def load_config(path: Path | str) -> RegimeConfig:

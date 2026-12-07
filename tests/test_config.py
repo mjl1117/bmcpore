@@ -9,7 +9,7 @@ from .conftest import CONFIGS
 
 MINIMAL = {
     "regime": "test",
-    "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "length": 10},
+    "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "uniref_divergence_identity": 0.9, "length": 10},
     "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6, "back_mutations": []},
     "pore_positions": [1, 2],
     "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 1000},
@@ -94,7 +94,6 @@ def test_pduj_config_values():
     assert c.structure.pdb_id == "5D6V"
     assert c.pore_positions == [36, 39]
     assert c.protein.length == 91
-    assert [l.name for l in c.ligands] == ["12PD", "PRA", "PRP"]
 
 
 def test_no_absolute_paths_in_configs():
@@ -104,8 +103,7 @@ def test_no_absolute_paths_in_configs():
 
 def test_pduj_fixes():
     c = load_config(CONFIGS / "pduj.yaml")
-    assert c.protein.uniprot == "P0DUV5"
-    assert c.protein.uniref_cluster is None
+    assert c.protein.uniprot == "H9L478"
     assert c.targets.max_admitted_fraction == 0.90
     (bm,) = c.structure.back_mutations
     assert (bm.position, bm.from_aa, bm.to_aa) == (25, "A", "K")
@@ -122,3 +120,61 @@ def test_old_field_name_rejected(tmp_path):
     bad = {**MINIMAL, "targets": {"selection": "quantile", "quantile": 0.5, "min_admitted_warn": 0.1}}
     with pytest.raises(ConfigError, match="unknown key: targets.min_admitted_warn"):
         load_config(_write(tmp_path, bad))
+
+
+LIGANDS = [("12PD", 259994), ("PRA", 527), ("PRP", 104745)]
+
+
+@pytest.mark.parametrize("name", ["pdua", "pduj"])
+def test_verbatim_values_both_regimes(name):
+    c = load_config(CONFIGS / f"{name}.yaml")
+    assert [(x.name, x.cid) for x in c.ligands] == LIGANDS
+    assert c.targets.max_admitted_fraction == 0.90
+    assert c.targets.quantile == 0.55
+    assert c.protein.uniref_cluster == "UniRef50_P0A1C7"
+    assert c.protein.uniref_divergence_identity == 0.90
+
+
+def test_structure_cfg_back_mutations_defaults_empty():
+    from bmcpore.config import StructureCfg
+
+    assert StructureCfg("1ABC", "x.pdb", 6).back_mutations == []
+
+
+def _mut(base, section, key, value):
+    return {**base, section: {**base[section], key: value}}
+
+
+@pytest.mark.parametrize(
+    "section,key,value,match",
+    [
+        ("alignment", "allow_pairwise_fallback", "no", "allow_pairwise_fallback"),
+        ("alignment", "allow_pairwise_fallback", 0, "allow_pairwise_fallback"),
+        ("protein", "length", "94", "protein.length"),
+        ("protein", "length", True, "protein.length"),
+        ("protein", "length", 94.5, "protein.length"),
+        ("targets", "quantile", "0.5", "targets.quantile"),
+        ("targets", "quantile", True, "targets.quantile"),
+        ("structure", "pdb_id", 1234, "structure.pdb_id"),
+        ("alignment", "aligner", 5, "alignment.aligner"),
+        ("protein", "uniref_cluster", 5, "protein.uniref_cluster"),
+    ],
+)
+def test_scalar_type_checks(tmp_path, section, key, value, match):
+    with pytest.raises(ConfigError, match=match):
+        load_config(_write(tmp_path, _mut(MINIMAL, section, key, value)))
+
+
+def test_list_element_type_checked(tmp_path):
+    with pytest.raises(ConfigError, match=r"pore_positions\[1\]"):
+        load_config(_write(tmp_path, {**MINIMAL, "pore_positions": [37, "x"]}))
+
+
+def test_int_accepted_for_float_field(tmp_path):
+    c = load_config(_write(tmp_path, _mut(MINIMAL, "targets", "quantile", 1)))
+    assert c.targets.quantile == 1
+
+
+def test_null_allowed_for_optional_scalars(tmp_path):
+    c = load_config(_write(tmp_path, _mut(MINIMAL, "protein", "uniref_cluster", None)))
+    assert c.protein.uniref_cluster is None
