@@ -292,7 +292,7 @@ def test_unequal_alignment_lengths_raise_value_error():
         conservation_table(recs, "REF")
 
 
-# ── fix round 1: reachability, case handling, fixture provenance ─────────────
+# ── reachability, case handling, fixture provenance ──────────────────────────
 def test_ref_standard_true_implies_observed_and_docstring_says_not_equivalent():
     """(ref_standard True, observed False) is unreachable: a standard reference
     residue is itself counted in n_sequences. The other three states are

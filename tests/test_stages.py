@@ -724,7 +724,7 @@ def test_real_stage_01_fetches_pdua_and_its_cluster(tmp_path):
     assert s01.run(cfg, StageIO(tmp_path)).skipped is True
 
 
-# ── stage 01: a gutted homolog set is flagged loudly, never refused (rulings 43/46) ──
+# ── stage 01: a gutted homolog set is flagged loudly, never refused ──────────
 
 def _warnings(caplog):
     return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]

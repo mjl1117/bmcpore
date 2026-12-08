@@ -194,7 +194,7 @@ def test_alignment_cfg_default_matches_the_shipped_configs():
     assert load_config(CONFIGS / "pdua.yaml").alignment.super5_above == 5000
 
 
-# ── conservation.min_sequences and the quantile (rulings 43/46/47) ───────────
+# ── conservation.min_sequences and the quantile ──────────────────────────────
 
 @pytest.mark.parametrize("name", ["pdua", "pduj"])
 def test_shipped_configs_set_min_sequences_100_and_keep_quantile_055(name):
