@@ -85,4 +85,4 @@ environment fact, not a regression, and nothing in the offline suite stands in f
 The last line reads `N passed, 7 deselected` (no skips when `muscle` and `clustalo` are on `PATH`).
 `N` grows with the suite; the deselected count is the stable part, and
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As a dated snapshot:
-commit `064bec9` gave `555 passed, 7 deselected`.
+commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave `6 passed`.
