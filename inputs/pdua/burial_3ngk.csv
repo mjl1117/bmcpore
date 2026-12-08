@@ -1,0 +1,101 @@
+# Derived annotation: per-residue burial of PDB 3NGK, chain A. Regenerate with
+#   python scripts/check_biology.py --make-burial PATH_TO_PDB --out inputs/pdua/burial_3ngk.csv
+# neighbour_count = heavy atoms strictly closer than 10.0 angstrom to the representative atom:
+# CB, or CA for glycine. Counted against EVERY heavy atom of ALL SIX chains (the whole hexamer),
+# including the residue's own atoms; primary altloc only; no hydrogens, waters or ligands.
+# The whole hexamer is deliberate: a BMC shell protein's hexamer interface is buried in the biological
+# assembly even though it is exposed in a monomer, and the conservation signal reflects the assembly.
+# Residues resolved: 89 of 94. The rest have no atoms in the structure:
+# unresolved_residues: 1 2 3 93 94
+# Columns are residue_num (UniProt P0A1C7 numbering, checked residue-by-residue against the reference
+# sequence) and neighbour_count only. No structural coordinate data is stored here.
+residue_num,neighbour_count
+4,113
+5,146
+6,195
+7,212
+8,192
+9,221
+10,189
+11,201
+12,144
+13,202
+14,194
+15,195
+16,198
+17,207
+18,200
+19,179
+20,223
+21,221
+22,185
+23,158
+24,212
+25,159
+26,120
+27,129
+28,131
+29,87
+30,183
+31,110
+32,176
+33,154
+34,158
+35,175
+36,155
+37,150
+38,171
+39,151
+40,146
+41,165
+42,183
+43,192
+44,191
+45,211
+46,179
+47,205
+48,150
+49,132
+50,86
+51,98
+52,90
+53,125
+54,186
+55,111
+56,111
+57,194
+58,174
+59,106
+60,131
+61,187
+62,151
+63,99
+64,154
+65,198
+66,96
+67,86
+68,156
+69,151
+70,119
+71,146
+72,158
+73,163
+74,156
+75,155
+76,152
+77,161
+78,106
+79,94
+80,172
+81,147
+82,88
+83,135
+84,178
+85,116
+86,100
+87,147
+88,163
+89,105
+90,75
+91,96
+92,54
