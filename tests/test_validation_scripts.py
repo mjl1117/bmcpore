@@ -1,6 +1,7 @@
 """The validation scripts under ``scripts/``: each is path-free, importable, and checked on toy data
 whose answer is computable by hand, plus the committed alignment where a headline number is quoted."""
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -407,6 +408,42 @@ def test_robustness_docstring_exact_partner_percentages(dedup):
 
 
 # ── validate_alignment cache is keyed on the tool build and mode, not just the input ──
+
+def _fake_aligner(val, monkeypatch, version):
+    """Make ``run_method`` believe one aligner is installed, and count how often it actually aligns."""
+    calls = []
+
+    def fake_align(records, exe, workdir, allow_fallback, super5_above):
+        calls.append(exe)
+        width = max(len(sq) for _, sq in records)
+        return [(h, sq.ljust(width, "-")) for h, sq in records], {"aligner_version": version, "mode": "align"}
+
+    monkeypatch.setattr(val, "detect_aligner", lambda prefs: prefs[0])
+    monkeypatch.setattr(val, "aligner_version", lambda name: version)
+    monkeypatch.setattr(val, "align", fake_align)
+    return calls
+
+
+def test_an_unknown_aligner_version_is_never_served_as_cached(val, subset, monkeypatch):
+    """'unknown' == 'unknown' forever, so a cache keyed on it cannot tell two builds apart."""
+    calls = _fake_aligner(val, monkeypatch, "unknown")
+    records = read_fasta(subset / "seqs.fasta")
+    work = subset / "work"
+    assert val.run_method("muscle-align", records, work)[1] == "ran unknown (align)"
+    assert json.loads((work / "muscle-align.json").read_text())["aligner_version"] == "unknown"
+    assert val.run_method("muscle-align", records, work)[1] == "ran unknown (align)"
+    assert len(calls) == 2  # it really aligned again rather than reading the cached file
+
+
+def test_a_known_aligner_version_is_served_as_cached(val, subset, monkeypatch):
+    """Control for the test above: the unknown version is what blocks the cache, not the cache itself."""
+    calls = _fake_aligner(val, monkeypatch, "muscle 5.3.osxarm64 []")
+    records = read_fasta(subset / "seqs.fasta")
+    work = subset / "work"
+    assert val.run_method("muscle-align", records, work)[1] == "ran muscle 5.3.osxarm64 [] (align)"
+    assert val.run_method("muscle-align", records, work)[1] == "cached"
+    assert len(calls) == 1
+
 
 @needs_muscle
 def test_cache_is_not_reused_across_aligner_versions_or_modes(val, subset, capsys):

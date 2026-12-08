@@ -46,7 +46,7 @@ try:
 except ImportError:  # not pip-installed: fall back to the source tree
     sys.path.insert(0, str(ROOT / "src"))
 
-from bmcpore.align import AlignerUnavailable, align, aligner_version, detect_aligner  # noqa: E402
+from bmcpore.align import UNKNOWN_VERSION, AlignerUnavailable, align, aligner_version, detect_aligner  # noqa: E402
 from bmcpore.config import RegimeConfig, load_config  # noqa: E402
 from bmcpore.conservation import conservation_table  # noqa: E402
 from bmcpore.fasta import Record, read_fasta, write_fasta  # noqa: E402
@@ -133,11 +133,14 @@ def run_method(name: str, records: list[Record], workdir: Path) -> tuple[list[Re
     workdir.mkdir(parents=True, exist_ok=True)
     out, stamp = workdir / f"{name}.fasta", workdir / f"{name}.json"
     digest = _digest(records)
-    if out.is_file() and stamp.is_file():
+    # Same input AND the same tool build and mode: output from another MUSCLE build is a different
+    # measurement (byte identity is build-specific), never served as "cached". An unreadable version
+    # probe records UNKNOWN_VERSION, and "unknown" == "unknown" forever, so two different builds
+    # would compare equal; an unknown version therefore never counts as cached and the aligner is
+    # re-run. Same rule, same reason, as bmcpore.stages.s02_align.
+    if out.is_file() and stamp.is_file() and version != UNKNOWN_VERSION:
         try:
             old = json.loads(stamp.read_text())
-            # Same input AND the same tool build and mode: output from another MUSCLE build is a
-            # different measurement (byte identity is build-specific), never served as "cached".
             if (old["input_sha256"], old["aligner_version"], old["mode"]) == (digest, version, mode):
                 return read_fasta(out), "cached"
         except (ValueError, KeyError):
