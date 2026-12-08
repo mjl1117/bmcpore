@@ -82,5 +82,7 @@ environment fact, not a regression, and nothing in the offline suite stands in f
 
 ## What a green default run looks like
 
-At the commit that added the CLI: `555 passed, 7 deselected`, with no skips when `muscle` and
-`clustalo` are on `PATH`.
+The last line reads `N passed, 7 deselected` (no skips when `muscle` and `clustalo` are on `PATH`).
+`N` grows with the suite; the deselected count is the stable part, and
+`tests/test_docs_testing.py` checks it against what pytest actually collects. As a dated snapshot:
+commit `064bec9` gave `555 passed, 7 deselected`.

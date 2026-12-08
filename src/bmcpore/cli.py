@@ -10,6 +10,11 @@ The stage names are the keys of :data:`bmcpore.stages.STAGES`, spelled exactly (
 an abbreviation or a prefixed variant). ``stages`` and ``run all`` both walk that one ordered
 mapping, so the listing and the execution order cannot disagree.
 
+Stage warnings (low depth, the pairwise fallback, degraded targets) are logged to stderr, and
+every per-stage line states the degradation state it knows (``fallback_used``, ``low_n``,
+``below_min_sequences``), prefixed ``DEGRADED`` when any is bad, so a degraded result cannot look
+clean. ``--traceback`` re-raises a failing stage's exception instead of reducing it to one line.
+
 Exit codes: 0 success; 1 a stage failed (message on stderr, the run stops there); 2 the command
 line or the config was unusable. A dry run is a question, so it exits 0 even when a stage reports
 that it could not start; the report says why.
@@ -20,6 +25,7 @@ UniProt query. Other stages ignore it. Stage 01 otherwise reaches the network.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
@@ -34,6 +40,32 @@ DEFAULT_OUT = Path("out")
 # Domain failures a stage is documented to raise (bad input, missing tool, failed fetch, vacuous
 # selection). Anything else is a bug and propagates with its traceback.
 _STAGE_ERRORS = (OSError, ValueError, RuntimeError)
+
+
+class _StderrHandler(logging.StreamHandler):
+    """Writes to whatever ``sys.stderr`` is at emit time (so redirection and capture both work)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, value) -> None:  # StreamHandler.__init__ assigns it; the live lookup wins
+        pass
+
+
+def _configure_logging() -> None:
+    """Emit stage warnings deliberately: one handler on the ``bmcpore`` logger, added once."""
+    log = logging.getLogger("bmcpore")
+    if not any(isinstance(h, _StderrHandler) for h in log.handlers):
+        handler = _StderrHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+    if log.level == logging.NOTSET or log.level > logging.WARNING:
+        log.setLevel(logging.WARNING)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -51,6 +83,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="report what would run; write nothing, start no subprocess, make no request")
     r.add_argument("--from-file", type=Path, default=None,
                    help="stage 01: use this committed homolog FASTA instead of the live UniProt query")
+    r.add_argument("--traceback", action="store_true",
+                   help="on a stage failure, re-raise with the full traceback instead of a one-line message")
     return p
 
 
@@ -74,7 +108,36 @@ def _plan(stage: str, until: str | None) -> list[str] | str:
     return names if stage == ALL else [stage]
 
 
+def _state(meta: dict) -> str:
+    """The degradation state a stage's meta carries, as ``[...]``; empty if it carries none."""
+    def first(*keys):
+        return next((meta[k] for k in keys if k in meta), None)
+
+    fallback = first("fallback_used")
+    if fallback is None and first("n_fallback_rows", "n_top_fallback") is not None:
+        fallback = bool(first("n_fallback_rows", "n_top_fallback"))
+    low = first("low_n_rows", "n_low_n_rows", "n_low_n_columns", "low_n")
+    below = meta.get("below_min_sequences")
+    parts, bad = [], False
+    if fallback is not None:
+        parts.append(f"fallback_used={fallback}")
+        bad |= fallback is True
+    if low is not None:
+        parts.append(f"low_n={low}")
+        bad |= not (low == 0 or low is False)
+    if below is not None:
+        parts.append(f"below_min_sequences={below}")
+        bad |= below is True
+    if not parts:
+        return ""
+    return ("  DEGRADED " if bad else "  ") + "[" + ", ".join(parts) + "]"
+
+
 def _report(res: StageResult) -> str:
+    return _summary(res) + _state(res.meta)
+
+
+def _summary(res: StageResult) -> str:
     meta = res.meta
     dry = bool(meta.get("dry_run"))
     tag = f"[{res.stage}]"
@@ -97,6 +160,8 @@ def _run(cfg: RegimeConfig, names: list[str], args: argparse.Namespace) -> int:
         try:
             res = STAGES[name](cfg, io)
         except _STAGE_ERRORS as exc:
+            if args.traceback:
+                raise
             print(f"bmcpore: stage {name} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
         print(_report(res), flush=True)
@@ -105,6 +170,7 @@ def _run(cfg: RegimeConfig, names: list[str], args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``bmcpore`` console script; returns the process exit code."""
+    _configure_logging()
     try:
         args = _build_parser().parse_args(argv)
     except SystemExit as exc:  # argparse exits 2 on a usage error and 0 after --help

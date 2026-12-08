@@ -376,3 +376,51 @@ def test_missing_tool_is_reported_and_exit_is_1_when_nothing_ran(val, subset, mo
                    "--workdir", str(subset / "work"), "--methods", "muscle-align", "clustalo"])
     out = capsys.readouterr().out
     assert rc == 1 and "NOT RUN" in out and "not on PATH" in out and "no method ran" in out
+
+
+# ── the docstring's numbers are the script's numbers ──────────────────────────
+
+def test_robustness_docstring_tie_order_range_is_what_the_script_prints(dedup):
+    """A figure in prose that no test touches is how a stale range got committed. Take the documented
+    range from the docstring and require the 20-tie-order run at 90% to produce exactly it."""
+    doc = " ".join(dedup.__doc__.split())
+    m = re.search(r"inside the (\d\.\d{3})-(\d\.\d{3}) range here", doc)
+    assert m, "the docstring no longer states the tie-order range"
+    lo, hi = float(m.group(1)), float(m.group(2))
+    res = dedup.analyse(read_fasta(CANONICAL), "P0A1C7", [37, 40], thresholds=(0.90,))   # defaults: 20 orders
+    t = res["series"][0]["tie"]
+    assert t["n_orders"] == 20
+    assert (round(t["ratio"][0], 3), round(t["ratio"][1], 3)) == (lo, hi)
+    text = dedup.format_report(res, [37, 40], 100)
+    assert f"{lo:.3f}-{hi:.3f}" in text            # and it is what a reader sees printed
+    stable = res["series"][0]["ratio"]
+    assert lo <= stable <= hi
+
+
+def test_robustness_docstring_exact_partner_percentages(dedup):
+    doc = " ".join(dedup.__doc__.split())
+    a = dedup.analyse(read_fasta(CANONICAL), "P0A1C7", [37, 40], thresholds=(0.90,), tie_orders=0)
+    legacy = dedup.analyse(read_fasta(LEGACY), "P0A1C7", [37, 40], thresholds=(0.90,), tie_orders=0)
+    n = a["n"]
+    assert f"{100 * a['profile']['with_partner'][0.90] / n:.1f}%" in doc
+    assert f"{100 * legacy['profile']['with_partner'][0.90] / n:.1f}%" in doc
+
+
+# ── validate_alignment cache is keyed on the tool build and mode, not just the input ──
+
+@needs_muscle
+def test_cache_is_not_reused_across_aligner_versions_or_modes(val, subset, capsys):
+    import json
+    argv = ["--sequences", str(subset / "seqs.fasta"), "--baseline", str(subset / "pseudo.fasta"),
+            "--workdir", str(subset / "work"), "--methods", "muscle-align"]
+    assert val.main(argv) == 0
+    capsys.readouterr()
+    stamp = subset / "work" / "muscle-align.json"
+    original = json.loads(stamp.read_text())
+    for field, other in (("aligner_version", "muscle 4.0.fake"), ("mode", "super5")):
+        stamp.write_text(json.dumps({**original, field: other}))
+        assert val.main(argv) == 0
+        out = capsys.readouterr().out
+        assert "cached" not in out and "[muscle-align] ran" in out, field
+    assert val.main(argv) == 0
+    assert "cached" in capsys.readouterr().out         # the freshly written stamp matches again

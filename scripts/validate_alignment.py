@@ -46,7 +46,7 @@ try:
 except ImportError:  # not pip-installed: fall back to the source tree
     sys.path.insert(0, str(ROOT / "src"))
 
-from bmcpore.align import AlignerUnavailable, align, detect_aligner  # noqa: E402
+from bmcpore.align import AlignerUnavailable, align, aligner_version, detect_aligner  # noqa: E402
 from bmcpore.config import RegimeConfig, load_config  # noqa: E402
 from bmcpore.conservation import conservation_table  # noqa: E402
 from bmcpore.fasta import Record, read_fasta, write_fasta  # noqa: E402
@@ -125,14 +125,20 @@ def _digest(records: list[Record]) -> str:
 def run_method(name: str, records: list[Record], workdir: Path) -> tuple[list[Record] | None, str]:
     """Align ``records`` with ``name``; ``(None, reason)`` if its tool is missing. Cached by input digest."""
     exe, super5_above = METHODS[name]
-    if detect_aligner([exe]) is None:
+    found = detect_aligner([exe])
+    if found is None:
         return None, f"{exe} not on PATH"
+    version = aligner_version(found)
+    mode = "clustalo" if found == "clustalo" else ("super5" if super5_above == 0 else "align")
     workdir.mkdir(parents=True, exist_ok=True)
     out, stamp = workdir / f"{name}.fasta", workdir / f"{name}.json"
     digest = _digest(records)
     if out.is_file() and stamp.is_file():
         try:
-            if json.loads(stamp.read_text())["input_sha256"] == digest:
+            old = json.loads(stamp.read_text())
+            # Same input AND the same tool build and mode: output from another MUSCLE build is a
+            # different measurement (byte identity is build-specific), never served as "cached".
+            if (old["input_sha256"], old["aligner_version"], old["mode"]) == (digest, version, mode):
                 return read_fasta(out), "cached"
         except (ValueError, KeyError):
             pass

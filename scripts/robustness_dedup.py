@@ -23,7 +23,7 @@ the order they are visited, and many sequences tie on gap count. The determinist
 breaks ties by file order. The script also repeats each threshold under ``--tie-orders`` random tie
 orders (seeded) and prints the range, so a number is never quoted without its sensitivity. Earlier
 notes quoted 2.130 at 90%: that is one specific tie order (NumPy's unstable default sort), inside
-the 2.124-2.161 range here. They also quoted "84.8% of sequences have a >=90%-identical partner":
+the 2.126-2.152 range here. They also quoted "84.8% of sequences have a >=90%-identical partner":
 that figure is the legacy pseudo-MSA with identities held in float32 and compared against a float64
 identity matrix, which drops pairs at exactly 0.90. Counted exactly (>=, in float64) it is 85.3% on
 the legacy file and 89.1% on the canonical MUSCLE alignment.

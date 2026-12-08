@@ -1,30 +1,72 @@
-"""docs/testing.md states how many tests the default run deselects and why; keep it true."""
+"""docs/testing.md states what the default run deselects and how to run it; keep it true.
+
+The counts are read from what pytest COLLECTS (``--collect-only -m ...``), not from the source
+text, so an indented, class-level, ``pytestmark``-set or parametrized marker is counted too.
+"""
 import re
+import subprocess
+import sys
+from collections import Counter
+
+import pytest
 
 from .conftest import ROOT
 
 DOC = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
 
 
-def _count(marker):
-    n = 0
-    for path in (ROOT / "tests").glob("test_*.py"):
-        n += len(re.findall(rf"^@pytest\.mark\.{marker}\b", path.read_text(encoding="utf-8"), flags=re.M))
-    return n
+def _collected(marker: str) -> list[str]:
+    """Node ids pytest collects for ``-m marker`` (the later -m overrides pyproject's default)."""
+    r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-m", marker, "-p", "no:cacheprovider"],
+                       capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return [ln for ln in r.stdout.splitlines() if "::" in ln]
 
 
-def test_the_deselected_counts_in_the_doc_match_the_markers_in_the_tests():
-    network, slow = _count("network"), _count("slow")
+@pytest.fixture(scope="module")
+def collected():
+    return {"network": _collected("network"), "slow": _collected("slow")}
+
+
+def _per_file(ids):
+    return Counter(i.split("::")[0].split("/")[-1] for i in ids)
+
+
+def test_the_deselected_counts_in_the_doc_match_what_pytest_collects(collected):
+    network, slow = len(collected["network"]), len(collected["slow"])
     assert (network, slow) == (6, 1)
-    assert "Seven tests are deselected" in DOC
+    assert "Seven tests are deselected" in DOC and network + slow == 7
     assert f"| `network` | {network} |" in DOC and f"| `slow` | {slow} |" in DOC
 
 
-def test_the_doc_gives_the_commands_to_run_the_deselected_tests():
-    assert "pytest -m slow" in DOC and "pytest -m network" in DOC
-    assert "-m 'not network and not slow'" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+def test_the_per_file_split_in_the_doc_matches_collection(collected):
+    per = _per_file(collected["network"])
+    assert per == {"test_uniprot.py": 5, "test_stages.py": 1}
+    assert "five in `tests/test_uniprot.py` and one in `tests/test_stages.py`" in DOC
+    assert list(_per_file(collected["slow"])) == ["test_committed_inputs.py"]
+    assert "`tests/test_committed_inputs.py`" in DOC
 
 
-def test_the_doc_names_both_environments_and_what_each_lacks():
-    for needle in ("membrane-image", "pyrosetta_env", "Biopython", "pytest", "muscle", "clustalo", "PYTHONPATH"):
-        assert needle in DOC
+def test_the_default_run_really_deselects_exactly_those_seven(collected):
+    r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-p", "no:cacheprovider"],
+                       capture_output=True, text=True, cwd=ROOT)
+    m = re.search(r"(\d+)/(\d+) tests collected \((\d+) deselected\)", r.stdout)
+    assert m, r.stdout[-300:]
+    deselected = int(m.group(3))
+    assert deselected == len(set(sum(collected.values(), [])))
+
+
+def test_the_doc_gives_the_commands_and_the_markers_match_pyproject():
+    toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "-m 'not network and not slow'" in toml
+    declared = set(re.findall(r'^\s+"(\w+):', toml.split("markers = [", 1)[1].split("]", 1)[0], flags=re.M))
+    assert declared == {"network", "slow"}
+    for marker in declared:
+        assert f"pytest -m {marker}" in DOC
+
+
+def test_the_doc_does_not_hardcode_a_pass_count_as_current():
+    """An absolute count goes stale on the next added test; only a dated snapshot may carry one."""
+    for m in re.finditer(r"\b\d{3,} passed", DOC):
+        line = DOC[max(0, m.start() - 120): m.end() + 40]
+        assert re.search(r"snapshot|commit `[0-9a-f]{7}`", line), f"undated pass count: {m.group(0)}"

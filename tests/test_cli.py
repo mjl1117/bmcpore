@@ -251,3 +251,64 @@ def test_run_all_until_04_completes_from_clean_and_rerun_is_a_noop(small_set, tm
     assert rc == 0
     assert second.count("up to date") == 4
     assert {p.name: p.stat().st_mtime_ns for p in d.iterdir()} == mtimes
+
+
+# ── degradation is visible through the CLI ────────────────────────────────────
+
+def test_the_summary_line_carries_the_degradation_state(small_set, tmp_path, capsys):
+    """40 sequences is below min_sequences=100: the line must say so, not merely `done`."""
+    argv = ["run", "01_fetch_homologs", "--config", CFG, "--out", str(tmp_path / "o"), "--from-file", str(small_set)]
+    rc, out, err = _run(argv, capsys)
+    assert rc == 0
+    line = next(ln for ln in out.splitlines() if ln.startswith("[01_fetch_homologs]"))
+    assert "DEGRADED" in line and "below_min_sequences=True" in line
+    rc, again, _ = _run(argv, capsys)                       # the no-op line states it too
+    assert "up to date" in again and "DEGRADED" in again and "below_min_sequences=True" in again
+
+
+@needs_aligner
+def test_degraded_state_reaches_every_later_stage_line_and_warnings_reach_stderr(small_set, tmp_path, capsys):
+    rc, out, err = _run(["run", "all", "--config", CFG, "--out", str(tmp_path / "o"), "--until", "04_select_targets",
+                         "--from-file", str(small_set)], capsys)
+    assert rc == 0
+    lines = {ln.split("]")[0].lstrip("["): ln for ln in out.splitlines() if ln.startswith("[")}
+    assert "fallback_used=False" in lines["02_align"] and "DEGRADED" not in lines["02_align"]
+    assert "DEGRADED" in lines["03_conservation"] and "low_n=94" in lines["03_conservation"]
+    assert "DEGRADED" in lines["04_select_targets"] and "low_n=" in lines["04_select_targets"]
+    # the stage warnings are emitted deliberately, to stderr, not via Python's last-resort handler
+    assert "below conservation.min_sequences" in err and "low_n" in err
+
+
+def test_a_clean_state_is_stated_and_not_marked_degraded():
+    from bmcpore.cli import _state
+    assert _state({"fallback_used": False, "low_n_rows": 0}) == "  [fallback_used=False, low_n=0]"
+    assert "DEGRADED" in _state({"fallback_used": True, "low_n_rows": 0})
+    assert "DEGRADED" in _state({"fallback_used": False, "low_n_rows": 3})
+    assert "DEGRADED" in _state({"n_low_n_rows": 2, "n_fallback_rows": 0})
+    assert "DEGRADED" in _state({"fallback_used": False, "low_n": "unknown (not computed in a dry run)"})
+    assert _state({"dry_run": True}) == ""
+
+
+def test_logging_is_configured_once_and_only_on_the_bmcpore_logger(capsys):
+    import logging
+    main(["stages"])
+    main(["stages"])
+    log = logging.getLogger("bmcpore")
+    handlers = [h for h in log.handlers if type(h).__name__ == "_StderrHandler"]
+    assert len(handlers) == 1 and log.level == logging.WARNING
+    logging.getLogger("bmcpore.stages.s03_conservation").warning("deliberate")
+    assert "deliberate" in capsys.readouterr().err
+    assert logging.getLogger().handlers == [] or all(type(h).__name__ != "_StderrHandler" for h in logging.getLogger().handlers)
+
+
+# ── --traceback ───────────────────────────────────────────────────────────────
+
+def test_traceback_flag_reraises_a_domain_error_and_default_does_not(monkeypatch, tmp_path, capsys):
+    def boom(cfg, io):
+        raise ValueError("domain failure")
+    monkeypatch.setitem(STAGES, "01_fetch_homologs", boom)
+    argv = ["run", "01_fetch_homologs", "--config", CFG, "--out", str(tmp_path)]
+    rc, _, err = _run(argv, capsys)
+    assert rc == 1 and "domain failure" in err and "Traceback" not in err
+    with pytest.raises(ValueError, match="domain failure"):
+        main([*argv, "--traceback"])
