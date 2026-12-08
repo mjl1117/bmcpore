@@ -33,6 +33,8 @@ def _offending_markers(files, permitted):
             offenders[rel] = hits
     return offenders
 
+_ORIGINAL_ERROR = session.RosettaUnavailable  # captured before any test reloads the module
+
 PROTOCOL = ScoreProtocol("ref2015", 8.0, 5, False, 0.5, 4242)
 
 
@@ -50,11 +52,25 @@ def fake_pyrosetta(monkeypatch):
     return calls
 
 
-def test_importing_the_module_does_not_require_pyrosetta(monkeypatch):
+@pytest.fixture
+def restore_session_module():
+    # reload() rebinds RosettaUnavailable and resets _initialized in place; put the original names
+    # back so no later test, or `from ... import RosettaUnavailable`, sees a different class.
+    saved = dict(vars(session))
+    yield
+    vars(session).update(saved)
+
+
+def test_importing_the_module_does_not_require_pyrosetta(monkeypatch, restore_session_module):
     monkeypatch.setitem(sys.modules, "pyrosetta", None)  # makes `import pyrosetta` raise
     importlib.reload(session)  # must not raise
     with pytest.raises(session.RosettaUnavailable, match="rosettacommons.org"):
         session._import_pyrosetta()
+
+
+def test_the_reload_test_leaves_the_exception_class_as_it_found_it():
+    # Runs straight after the reload test: a leaked reload would have rebound the class.
+    assert session.RosettaUnavailable is _ORIGINAL_ERROR
 
 
 def test_a_missing_install_raises_an_error_naming_what_to_do(monkeypatch):
@@ -100,12 +116,44 @@ def test_a_missing_molfile_to_params_says_it_cannot_be_shipped(tmp_path, monkeyp
     assert str(tmp_path / "nowhere" / "m.py") in str(e.value)
 
 
+def test_the_failure_says_pyrosetta_does_not_ship_the_script_and_names_rosetta(monkeypatch):
+    # The message is the whole feature on a PyRosetta-only install, so pin what it must tell them.
+    monkeypatch.delenv("ROSETTA", raising=False)
+    with pytest.raises(session.RosettaUnavailable) as e:
+        session.find_molfile_to_params()
+    msg = str(e.value)
+    assert "ROSETTA" in msg and "PyRosetta does not ship" in msg
+    assert "source release" in msg and "rosettacommons.org" in msg
+
+
+def test_the_only_candidate_is_the_rosetta_tree_script(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROSETTA", str(tmp_path))
+    assert session._molfile_candidates() == [
+        tmp_path / "main/source/scripts/python/public/molfile_to_params.py"
+    ]
+    monkeypatch.delenv("ROSETTA")
+    assert session._molfile_candidates() == []
+
+
+def test_a_copy_inside_the_pyrosetta_package_is_not_consulted(tmp_path, monkeypatch):
+    # PyRosetta ships no such script; a stray copy beside the package must not be picked up.
+    pkg = tmp_path / "pyrosetta"
+    pkg.mkdir()
+    (pkg / "__init__.py").touch()
+    (pkg / "molfile_to_params.py").touch()
+    monkeypatch.delenv("ROSETTA", raising=False)
+    monkeypatch.setattr(session, "_pyrosetta_file", lambda: pkg / "__init__.py")
+    with pytest.raises(session.RosettaUnavailable):
+        session.find_molfile_to_params()
+
+
 def test_init_calls_pyrosetta_once_with_the_protocols_seed(fake_pyrosetta):
     session.init_session(PROTOCOL)
     session.init_session(dataclasses.replace(PROTOCOL))  # an equal, distinct object
     assert len(fake_pyrosetta) == 1
     flags = fake_pyrosetta[0]
     assert "-mute all" in flags and "-ex1" in flags and "-ex2" in flags
+    assert "-constant_seed" in flags  # without it -jran is ignored and the seed means nothing
     assert flags.split("-jran")[1].strip() == "4242"
 
 

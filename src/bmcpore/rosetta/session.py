@@ -19,11 +19,11 @@ _LICENCE_HINT = (
     "from https://www.rosettacommons.org, then run bmcpore from that environment."
 )
 
-# Where molfile_to_params.py sits inside a Rosetta source tree, relative to its root, and inside
-# a PyRosetta install directory.
+# PyRosetta does not ship molfile_to_params.py (its own load_ligand does a bare
+# `import molfile_to_params`, expecting the user to have put Rosetta's copy on sys.path). The only
+# place it exists is a Rosetta source release, at this path relative to the release root.
 _MOLFILE_NAME = "molfile_to_params.py"
 _IN_ROSETTA_TREE = Path("main/source/scripts/python/public") / _MOLFILE_NAME
-_IN_PYROSETTA_DIR = (Path(_MOLFILE_NAME), Path("scripts") / _MOLFILE_NAME)
 
 _initialized: ScoreProtocol | None = None
 
@@ -53,31 +53,24 @@ def rosetta_database() -> Path:
 
 
 def _molfile_candidates() -> list[Path]:
-    """Places molfile_to_params.py could be, in search order: ``$ROSETTA`` first, then the install."""
-    found: list[Path] = []
+    """Places molfile_to_params.py could be: under ``$ROSETTA``, the only place it ships."""
     root = os.environ.get("ROSETTA")
-    if root:
-        found.append(Path(root) / _IN_ROSETTA_TREE)
-    try:
-        pkg = _pyrosetta_file().parent
-    except RosettaUnavailable:
-        return found
-    found.extend(pkg / rel for rel in _IN_PYROSETTA_DIR)
-    found.extend(pkg.parent / rel for rel in _IN_PYROSETTA_DIR)
-    return found
+    return [Path(root) / _IN_ROSETTA_TREE] if root else []
 
 
 def find_molfile_to_params() -> Path:
-    """Path to Rosetta's ``molfile_to_params.py``, from the user's own install."""
+    """Path to Rosetta's ``molfile_to_params.py``, from the user's own Rosetta source release."""
     candidates = _molfile_candidates()
     for c in candidates:
         if c.is_file():
             return c
-    searched = "\n  ".join(str(c) for c in candidates) or "(no candidate locations: ROSETTA is unset)"
+    searched = "\n  ".join(str(c) for c in candidates) or "(nothing: the ROSETTA variable is unset)"
     raise RosettaUnavailable(
-        f"{_MOLFILE_NAME} was not found. It is a Rosetta file and cannot be shipped with bmcpore. "
-        f"Set the ROSETTA environment variable to the root of your Rosetta source tree, which has "
-        f"it under {_IN_ROSETTA_TREE}. Searched:\n  {searched}\n{_LICENCE_HINT}"
+        f"{_MOLFILE_NAME} was not found. A working PyRosetta install is not enough: PyRosetta does "
+        f"not ship this script. It comes from a Rosetta source release, and it is a Rosetta file "
+        f"that cannot be shipped with bmcpore. Download that release and set the ROSETTA "
+        f"environment variable to its root, the directory that holds {_IN_ROSETTA_TREE}. "
+        f"Searched:\n  {searched}\n{_LICENCE_HINT}"
     )
 
 
