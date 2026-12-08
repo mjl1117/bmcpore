@@ -551,8 +551,11 @@ def test_make_burial_refuses_out_of_range_numbering_instead_of_crashing(tmp_path
     r, out = _make(tmp_path, [(200, "G"), (201, "G")])
     assert r.returncode == 1 and "refusing to write" in r.stderr, r.stderr
     assert "IndexError" not in r.stderr and "Traceback" not in r.stderr and not out.exists()
+    assert "residue 200: structure G, but the reference has only residues 1-94" in r.stderr
+    assert "None" not in r.stderr
     r, out = _make(tmp_path, [(0, "G")])  # below range as well
     assert r.returncode == 1 and "refusing to write" in r.stderr and not out.exists()
+    assert "Traceback" not in r.stderr and "IndexError" not in r.stderr
 
 
 def test_run_checks_T3_survives_a_failure_in_the_reported_only_description_scope():

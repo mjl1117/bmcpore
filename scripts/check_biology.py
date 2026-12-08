@@ -48,11 +48,15 @@ def make_burial(pdb: Path, out: Path, cfg, alignment: Path = DEFAULT_ALIGNMENT) 
     records = read_fasta(alignment)
     ref = V.reference_sequence(records, cfg.protein.uniprot)
     seq = V.pdb_chain_sequence(pdb, "A")
-    wrong = {n: (aa, ref[n - 1] if 1 <= n <= len(ref) else None)
-             for n, aa in seq.items() if not 1 <= n <= len(ref) or ref[n - 1] != aa}
+    wrong = {}
+    for n, aa in seq.items():
+        if not 1 <= n <= len(ref):
+            wrong[n] = f"structure {aa}, but the reference has only residues 1-{len(ref)}"
+        elif ref[n - 1] != aa:
+            wrong[n] = f"structure {aa}, reference {ref[n - 1]}"
     if wrong:
-        print(f"refusing to write: the structure's numbering disagrees with the reference "
-              f"(residue: structure, reference): {wrong}", file=sys.stderr)
+        print("refusing to write: the structure's numbering disagrees with the reference: "
+              + "; ".join(f"residue {n}: {msg}" for n, msg in sorted(wrong.items())), file=sys.stderr)
         return 1
     df = V.burial_from_pdb(pdb, "A")
     V.write_burial_csv(df, out, n_total=len(ref))

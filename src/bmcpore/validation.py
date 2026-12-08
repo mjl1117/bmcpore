@@ -30,41 +30,48 @@ ASSERTED (see ``tests/test_biology.py`` and ``scripts/check_biology.py``)
         so T7 demonstrates discrimination by that leg, not by the Spearman leg.
 
 DOCUMENTED, NOT ASSERTED
-    Each claim is tagged VERIFIED (checked by the task coordinator against the cited source) or
-    UNVERIFIED (transcribed from the task brief and not checked; no table or figure number is
-    recorded). Read the tags literally.
+    No claim below was checked against the full text of a primary paper; the PNAS full text of
+    Chowdhury et al. 2015 was never reachable. Each claim therefore names its evidence:
+      [DB]     checked by the task coordinator against an RCSB / PDBsum / NCBI structure-database entry
+      [SUMMARY] checked by the task coordinator against a web-search summary or bibliographic record,
+               not the paper's full text
+      [BRIEF]  UNVERIFIED: transcribed from the task brief only; no table or figure number is recorded.
+               To check, read the cited paper.
+    No table or figure number is recorded for any claim.
 
     * K37's functional role. No primary mutagenesis located (a negative search result, not proof of
       absence). Chowdhury et al. 2015, "Selective molecular transport through the protein shell of a
-      bacterial microcompartment organelle", PNAS 112(10):2990-2995, doi:10.1073/pnas.1423672112:
+      bacterial microcompartment organelle", PNAS 112(10):2990-2995, doi:10.1073/pnas.1423672112;
       its main finding is a pore tailored for 1,2-propanediol influx that restricts propionaldehyde
-      efflux (VERIFIED). UNVERIFIED: eight pore mutants, all at position 40 (S40T/Q/C/L/A/H/M and
-      S40GSG), K37 not mutated. Bobik & Stewart 2021 (doi:10.1016/j.mib.2021.05.006) UNVERIFIED:
-      declines to call K37 pore-lining, saying only that "residues near S40 (K37) also influenced
-      transport and growth on 1,2-propanediol" (quotation not re-checked).
+      efflux [SUMMARY]. Eight pore mutants, all at position 40 (S40T/Q/C/L/A/H/M and S40GSG), with
+      K37 not mutated [BRIEF]. Bobik & Stewart 2021 (doi:10.1016/j.mib.2021.05.006) declines to call
+      K37 pore-lining, saying only that "residues near S40 (K37) also influenced transport and growth
+      on 1,2-propanediol" [BRIEF; quotation not re-checked].
       ``pore_positions: [37, 40]`` therefore treats as equivalent two positions whose evidence is
       not equivalent. Recorded, not changed, because the project's hypothesis concerns both.
-    * Pore structures, Chowdhury 2015. VERIFIED: 4QIG is K26A/S40C (3.30 angstrom), 4RBU is
-      K26A/S40Q, 4RBV is K26A/S40GSG. Each is a DOUBLE mutant that carries the K26A edge mutation
-      alongside the pore mutation, not a clean S40 single mutant. UNVERIFIED: 4RBT and 4QIF (the
-      brief lists the five structures as 4RBT, 4RBV, 4QIF, 4QIG, 4RBU, all built in a K26A
-      background "that mitigates crystallographic problems that often arise from the side-by-side
-      aggregation of hexameric units"; the quotation is not re-checked).
+    * Pore structures, Chowdhury 2015. 4QIG is PduA K26A/S40C at 3.30 angstrom [DB]; 4RBU is PduA
+      K26A/S40Q at 2.79 angstrom and 4RBV is PduA K26A/S40GSG at 3.10 angstrom, all Salmonella
+      enterica serovar Typhimurium LT2 and citing Chowdhury et al. 2015 [DB]. Each is a DOUBLE mutant
+      that carries the K26A edge mutation alongside the pore mutation, not a clean S40 single mutant.
+      4RBT and 4QIF, and the claim that the five structures (4RBT, 4RBV, 4QIF, 4QIG, 4RBU) were all
+      built in a K26A background "that mitigates crystallographic problems that often arise from the
+      side-by-side aggregation of hexameric units" [BRIEF; quotation not re-checked].
     * The K26/N29/R79 triad. Sinha et al. 2014 (J Mol Biol 426(12):2328-2345, PMID 24747050)
       analysed 20 mutants by biochemical, genetic and structural means and identified K26, N29 and
-      R79 as crucial for stabilising the shell (VERIFIED). This is mutagenesis evidence, not
-      structural inference. UNVERIFIED: per-mutant phenotypes (only the title and abstract were
-      read for the brief). PDB 4PPD is PduA K26A, 2.40 angstrom, Salmonella enterica serovar
-      Typhimurium LT2, deposited by McNamara, Sawaya, Bobik and Yeates, released 2014 with the
-      Sinha et al. paper (VERIFIED).
-    * Flux evidence, direct, S40 only. UNVERIFIED, attributed by the brief to Chowdhury et al. 2015
+      R79 as crucial for stabilising the shell [SUMMARY: a database-adjacent summary, not the paper].
+      That is mutagenesis evidence, not structural inference. Per-mutant phenotypes [BRIEF]: only the
+      title and abstract were read for the brief. PDB 4PPD is PduA K26A, 2.40 angstrom, Salmonella
+      enterica serovar Typhimurium LT2, deposited by McNamara, Sawaya, Bobik and Yeates, released 2014
+      with the Sinha et al. paper [DB].
+    * Flux evidence, direct, S40 only [BRIEF], attributed to Chowdhury et al. 2015
       (doi:10.1073/pnas.1423672112; go to the paper to check): S40L, S40C, S40Q and S40GSG grow
       slowly on 1,2-propanediol; DDH activity about 50%, 62% and 75% of wild type for S40L, S40GSG
       and S40Q; S40A increases propionaldehyde efflux about 2.5-fold; S40H admits glycerol (DDH
       glycerol IC50 55.3 mM against 291.7 mM for wild type).
-    * Pore size. The wild-type pore DIAMETER is 5.6 angstrom (UNVERIFIED, brief); the MD literature
-      describes a constriction lined by S40 of RADIUS 2.8 angstrom (VERIFIED by the coordinator).
-      Diameter and radius are the same measurement, 5.6 = 2 x 2.8; they are not a discrepancy.
+    * Pore size. The molecular-dynamics literature describes the wild-type PduA pore as a constriction
+      lined by S40 with a RADIUS of 2.8 angstrom [SUMMARY]; the DIAMETER is therefore 2 x 2.8 = 5.6
+      angstrom, derived from that radius and the same measurement (the brief's independent 5.6 is
+      consistent with it, not additional evidence).
     * Every pore/non-pore ratio and mutability rank is a MEASUREMENT with its provenance in
       ``inputs/pdua/PROVENANCE.md``, never an invariant. ``pore_report`` prints them and asserts
       nothing.
