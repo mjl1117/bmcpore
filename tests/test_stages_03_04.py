@@ -168,6 +168,45 @@ def test_s03_second_run_is_a_no_op_and_force_reruns(tmp_path):
     assert s03.run(cfg, StageIO(tmp_path, force=True)).skipped is False
 
 
+def test_s03_no_op_and_dry_run_report_the_recorded_fallback_not_a_default(tmp_path):
+    """A pseudo-MSA-derived table must not be reported clean when the stage skips."""
+    write_align(tmp_path, fallback=True, aligner="biopython-pairwise")
+    cfg = make_cfg(min_sequences=2)
+    s03.run(cfg, StageIO(tmp_path))
+    noop = s03.run(cfg, StageIO(tmp_path))
+    assert noop.skipped is True
+    assert noop.meta["fallback_used"] is True and noop.meta["aligner"] == "biopython-pairwise"
+    dry = s03.run(cfg, StageIO(tmp_path, dry_run=True))
+    assert dry.skipped is True
+    assert dry.meta["fallback_used"] is True and dry.meta["aligner"] == "biopython-pairwise"
+
+
+def test_s03_no_op_still_warns_about_a_fallback_table(tmp_path, caplog):
+    write_align(tmp_path, fallback=True, aligner="biopython-pairwise")
+    cfg = make_cfg(min_sequences=2)
+    s03.run(cfg, StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s03.__name__):
+        res = s03.run(cfg, StageIO(tmp_path))
+    assert res.skipped is True
+    assert any("FALLBACK" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_s03_no_op_still_warns_about_low_n_rows_and_stays_quiet_when_clean(tmp_path, caplog):
+    write_align(tmp_path)
+    s03.run(make_cfg(min_sequences=100), StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s03.__name__):
+        assert s03.run(make_cfg(min_sequences=100), StageIO(tmp_path)).skipped is True
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("low_n" in m and "6 of 6" in m for m in msgs)
+    s03.run(make_cfg(min_sequences=2), StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s03.__name__):
+        assert s03.run(make_cfg(min_sequences=2), StageIO(tmp_path)).skipped is True
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 def test_s03_reruns_when_min_sequences_changes(tmp_path):
     write_align(tmp_path)
     s03.run(make_cfg(min_sequences=2), StageIO(tmp_path))
@@ -476,3 +515,77 @@ def test_s04_applies_the_configured_gap_threshold_not_a_built_in_one(tmp_path):
     s04.run(make_cfg(gap=0.5), StageIO(tmp_path))
     with pytest.raises(VacuousFilterError, match="selected 0"):
         s04.run(make_cfg(gap=0.05), StageIO(tmp_path))
+
+
+# ── stage 04: the no-op path must report the artifact, not an edited sidecar ──
+
+def _tamper_sidecar(tmp_path, **changes):
+    p = tmp_path / "ssm_targets_meta.json"
+    d = json.loads(p.read_text())
+    d.update(changes)
+    p.write_text(json.dumps(d))
+
+
+def test_s04_edited_sidecar_numbers_are_never_reported_as_the_result(tmp_path):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    _tamper_sidecar(tmp_path, n_admitted=9999, admitted_fraction=0.01)
+    res = s04.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is False and res.meta["n_admitted"] == 42
+    side = json.loads((tmp_path / "ssm_targets_meta.json").read_text())
+    assert side["n_admitted"] == 42 and len(targets(tmp_path)) == 42
+    assert s04.run(make_cfg(), StageIO(tmp_path)).skipped is True  # settled again
+
+
+def test_s04_an_edit_to_any_sidecar_field_invalidates_it(tmp_path):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    _tamper_sidecar(tmp_path, admitted_fraction=0.01)  # n_admitted still agrees with the CSV
+    assert s04.run(make_cfg(), StageIO(tmp_path)).skipped is False
+
+
+def test_s04_a_csv_that_disagrees_with_its_sidecar_is_rebuilt_not_trusted(tmp_path):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    p = tmp_path / "ssm_targets.csv"
+    pd.read_csv(p).iloc[:-5].to_csv(p, index=False)  # the CSV is the edited file this time
+    res = s04.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is False and len(targets(tmp_path)) == 42 == res.meta["n_admitted"]
+
+
+def test_s04_dry_run_does_not_call_a_tampered_sidecar_current(tmp_path):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    _tamper_sidecar(tmp_path, n_admitted=9999)
+    res = s04.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.skipped is False and res.meta["would_run"] is True
+
+
+@pytest.mark.parametrize("junk", ["{truncated", "", "[1, 2]", "\xff\xfe"])
+def test_s04_a_corrupt_sidecar_reruns_instead_of_raising(tmp_path, junk):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    (tmp_path / "ssm_targets_meta.json").write_text(junk, encoding="latin-1")
+    res = s04.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is False
+    assert json.loads((tmp_path / "ssm_targets_meta.json").read_text())["n_admitted"] == 42
+
+
+def test_s04_no_op_still_warns_about_a_degraded_table(tmp_path, caplog):
+    write_conservation(tmp_path, fallback=True, low_n=True)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s04.__name__):
+        res = s04.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is True
+    text = " ".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    assert "FALLBACK" in text and "low_n" in text
+    assert res.meta["n_fallback_rows"] == 42 and res.meta["n_low_n_rows"] == 42
+
+
+def test_s04_no_op_on_a_clean_table_is_quiet(tmp_path, caplog):
+    write_conservation(tmp_path)
+    s04.run(make_cfg(), StageIO(tmp_path))
+    with caplog.at_level(logging.WARNING, logger=s04.__name__):
+        assert s04.run(make_cfg(), StageIO(tmp_path)).skipped is True
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

@@ -49,6 +49,15 @@ LIVE, COMMITTED = "live", "committed_file"
 
 log = logging.getLogger(__name__)
 
+_LOW_DEPTH = (
+    "stage %s: only %d sequences (reference included), below conservation.min_sequences=%d. "
+    "Per-column Shannon entropy over 20 states is statistically weak at this depth, so the "
+    "conservation table and every SSM target ranked from it are low-confidence; stage 03 "
+    "will mark them low_n. UniRef rebuilds can shrink a cluster (this query once returned "
+    "2,118 hits and later 79); use --from-file with the committed set to reproduce the "
+    "published inputs."
+)
+
 
 def _meta_source(meta_path: Path) -> str | None:
     """The ``source`` recorded in an existing ``fetch_meta.json``, or ``None`` if unreadable."""
@@ -73,6 +82,12 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
         raise ValueError(f"{STAGE}: protein.uniref_cluster is null in the {cfg.regime} config; nothing to fetch")
     out, meta_path = io.out_dir / OUTPUT, io.out_dir / META
     source = COMMITTED if io.from_file is not None else LIVE
+    # `conservation.min_sequences` is deliberately NOT in these params. They decide whether the
+    # stored homologs are current, and a changed value there would make a pure threshold tweak
+    # re-run this stage, i.e. re-fetch LIVE against whatever UniRef release is in force today and
+    # replace the canonical homolog set. That is catastrophic here: the same query returned 2,118
+    # hits in the original run and 79 later. min_sequences only changes a warning and a flag, so
+    # the no-op path below re-judges the stored count against the current value instead.
     params = {
         "uniprot": prot.uniprot,
         "uniref_cluster": prot.uniref_cluster,
@@ -92,6 +107,13 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     )
     if fresh:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        # Re-judge the stored set against the CURRENT min_sequences without touching the network:
+        # the count comes from the stored meta, so raising the threshold re-warns but never re-fetches.
+        n_seq = int(meta["n_kept_homologs"]) + 1  # plus the reference
+        meta = {**meta, "min_sequences": cfg.conservation.min_sequences,
+                "below_min_sequences": n_seq < cfg.conservation.min_sequences}
+        if meta["below_min_sequences"]:
+            log.warning(_LOW_DEPTH, STAGE, n_seq, cfg.conservation.min_sequences)
         return StageResult(STAGE, [out, meta_path], skipped=True,
                            meta={**meta, "dry_run": io.dry_run, "would_run": False})
     if io.from_file is not None and not Path(io.from_file).is_file():
@@ -154,14 +176,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     if fetch_meta["below_min_sequences"]:
         # A warning plus a flag that travels with the data (stage 03's `low_n`), not a refusal:
         # a user may legitimately explore a small set, but must not mistake it for a robust one.
-        log.warning(
-            "stage %s: only %d sequences (reference included), below conservation.min_sequences=%d. "
-            "Per-column Shannon entropy over 20 states is statistically weak at this depth, so the "
-            "conservation table and every SSM target ranked from it are low-confidence; stage 03 "
-            "will mark them low_n. UniRef rebuilds can shrink a cluster (this query once returned "
-            "2,118 hits and later 79); use --from-file with the committed set to reproduce the "
-            "published inputs.", STAGE, len(records), min_seqs,
-        )
+        log.warning(_LOW_DEPTH, STAGE, len(records), min_seqs)
 
     io.out_dir.mkdir(parents=True, exist_ok=True)
     invalidate(out)

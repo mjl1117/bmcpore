@@ -749,3 +749,22 @@ def test_s01_committed_file_below_min_sequences_also_warns(fetch, committed, tmp
     with caplog.at_level(logging.WARNING, logger=s01.__name__):
         res = s01.run(make_cfg(min_sequences=100), StageIO(tmp_path / "out", from_file=committed))
     assert len(_warnings(caplog)) == 1 and res.meta["below_min_sequences"] is True
+
+
+def test_s01_no_op_rewarns_when_min_sequences_was_raised_and_never_refetches(fetch, tmp_path, caplog):
+    s01.run(make_cfg(min_sequences=3), StageIO(tmp_path))  # 3 sequences, enough for 3
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s01.__name__):
+        res = s01.run(make_cfg(min_sequences=100), StageIO(tmp_path))
+    assert res.skipped is True and len(fetch.member_calls) == 1  # a threshold tweak must not re-fetch
+    assert len(_warnings(caplog)) == 1 and "100" in _warnings(caplog)[0]
+    assert res.meta["min_sequences"] == 100 and res.meta["below_min_sequences"] is True
+
+
+def test_s01_no_op_is_quiet_when_the_set_is_deep_enough(fetch, tmp_path, caplog):
+    s01.run(make_cfg(min_sequences=3), StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s01.__name__):
+        res = s01.run(make_cfg(min_sequences=3), StageIO(tmp_path))
+    assert res.skipped is True and _warnings(caplog) == []
+    assert res.meta["below_min_sequences"] is False

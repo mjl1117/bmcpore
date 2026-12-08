@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import pandas as pd
+
 from bmcpore.config import RegimeConfig, StageResult
 from bmcpore.conservation import conservation_table
 from bmcpore.fasta import read_fasta
@@ -44,6 +46,33 @@ def _read_meta(path: Path) -> dict:
     return meta
 
 
+def _warn_degraded(meta: dict, n_rows: int, n_low: int, min_seqs: int, n_seq: int | None) -> None:
+    """Warn about a degraded table. A property of the table's state, so it fires on a no-op too."""
+    if meta["fallback_used"]:
+        log.warning(
+            "stage %s: this table was computed from the pairwise FALLBACK alignment (%s), which is "
+            "not a true MSA; on the committed PduA set it halves the apparent pore/non-pore "
+            "mutability ratio. fallback_used=True is stamped on every row.",
+            STAGE, meta.get("fallback_reason", "no reason recorded"),
+        )
+    if n_low:
+        what = (f"the alignment has only {n_seq} sequences, below" if n_seq is not None and n_seq < min_seqs
+                else "some columns hold fewer standard residues than")
+        log.warning(
+            "stage %s: %s conservation.min_sequences=%d; %d of %d rows are marked low_n and the "
+            "scores are statistically weak", STAGE, what, min_seqs, n_low, n_rows,
+        )
+
+
+def _stored_low_n(out: Path) -> tuple[int, int]:
+    """``(low_n rows, rows)`` of an existing table; ``(0, 0)`` if it cannot be read."""
+    try:
+        col = pd.read_csv(out, usecols=["low_n"])["low_n"]
+        return int(col.astype(bool).sum()), len(col)
+    except (OSError, ValueError, KeyError):
+        return 0, 0
+
+
 def _missing(aln: Path, meta_path: Path) -> str | None:
     for p in (aln, meta_path):
         if not p.exists():
@@ -63,6 +92,7 @@ def _dry_run(io: StageIO, aln: Path, meta_path: Path, out: Path, params: dict) -
         return StageResult(STAGE, [], skipped=False,
                            meta={"dry_run": True, "would_run": False, "blocked_by": problem})
     if not io.force and is_current(out, [aln, meta_path], params, {}):
+        _warn_degraded(meta, *reversed(_stored_low_n(out)), params["min_sequences"], None)
         return StageResult(STAGE, [out], skipped=True,
                            meta={"dry_run": True, "would_run": False,
                                  "aligner": meta["aligner"], "fallback_used": meta["fallback_used"]})
@@ -88,6 +118,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     reason = "forced" if io.force else None
     if reason is None:
         if is_current(out, [aln, meta_path], params, {}):
+            _warn_degraded(meta, *reversed(_stored_low_n(out)), min_seqs, None)
             return StageResult(STAGE, [out], skipped=True,
                                meta={"aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
                                      "dry_run": False, "would_run": False})
@@ -100,19 +131,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     df["low_n"] = df["n_sequences"] < min_seqs
     n_low = int(df["low_n"].sum())
 
-    if meta["fallback_used"]:
-        log.warning(
-            "stage %s: this table was computed from the pairwise FALLBACK alignment (%s), which is "
-            "not a true MSA; on the committed PduA set it halves the apparent pore/non-pore "
-            "mutability ratio. fallback_used=True is stamped on every row.",
-            STAGE, meta.get("fallback_reason", "no reason recorded"),
-        )
-    if len(records) < min_seqs:
-        log.warning(
-            "stage %s: the alignment has only %d sequences, below conservation.min_sequences=%d; "
-            "%d of %d rows are marked low_n and the scores are statistically weak",
-            STAGE, len(records), min_seqs, n_low, len(df),
-        )
+    _warn_degraded(meta, len(df), n_low, min_seqs, len(records))
 
     io.out_dir.mkdir(parents=True, exist_ok=True)
     invalidate(out)

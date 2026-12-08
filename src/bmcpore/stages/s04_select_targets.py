@@ -21,6 +21,7 @@ anything is written.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -72,8 +73,54 @@ def _params(cfg: RegimeConfig) -> dict:
     }
 
 
-def _is_fresh(out: Path, meta_path: Path, inp: Path, params: dict) -> bool:
-    return meta_path.exists() and is_current(out, [inp], params, {})
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _stale_reason(out: Path, meta_path: Path, inp: Path, params: dict) -> tuple[str | None, dict | None]:
+    """``(None, sidecar)`` if the existing outputs are current and consistent, else ``(reason, None)``.
+
+    The manifest hashes the input CSV and the parameters but never an output, so two further
+    checks keep the stage from reporting something its artifact does not say:
+
+    * the sidecar's SHA-256 is part of the compared params, so editing any field of it forces a rerun;
+    * the counts the sidecar reports are recomputed from ``ssm_targets.csv``, so a sidecar and a
+      CSV that disagree (whichever was edited) are rebuilt rather than trusted.
+
+    A missing, unreadable or malformed sidecar is "not current", never an exception: the currency
+    contract of ``bmcpore.io.is_current`` is that any problem means "simply re-run".
+    """
+    try:
+        side = json.loads(meta_path.read_text(encoding="utf-8"))
+        digest = _sha256(meta_path)
+    except (OSError, ValueError):
+        return "output missing or sidecar missing or unreadable", None
+    if not isinstance(side, dict):
+        return "sidecar is not a JSON object", None
+    if not is_current(out, [inp], {**params, "sidecar_sha256": digest}, {}):
+        return "output missing or input, parameters or sidecar changed", None
+    try:
+        t = pd.read_csv(out)
+        actual = {"n_admitted": len(t), "n_fallback_rows": int(t["fallback_used"].astype(bool).sum()),
+                  "n_low_n_rows": int(t["low_n"].astype(bool).sum())}
+    except (OSError, ValueError, KeyError):
+        return "ssm_targets.csv is unreadable", None
+    if any(side.get(k) != v for k, v in actual.items()):
+        return "sidecar and ssm_targets.csv disagree", None
+    return None, side
+
+
+def _warn_degraded(n_fallback: int, n_low: int, n_rows: int) -> None:
+    """A property of the target table's state, so it fires on a no-op as well as a recompute."""
+    if n_fallback:
+        log.warning(
+            "stage %s: %d of %d targets rest on the pairwise FALLBACK alignment (fallback_used=True), "
+            "which is not a true MSA; the ranking is not trustworthy.", STAGE, n_fallback, n_rows)
+    if n_low:
+        log.warning(
+            "stage %s: %d of %d targets are low_n (their column holds fewer than "
+            "conservation.min_sequences standard residues); the ranking is statistically weak.",
+            STAGE, n_low, n_rows)
 
 
 def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
@@ -89,11 +136,11 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
 
     reason = "forced" if io.force else None
     if reason is None:
-        if _is_fresh(out, meta_path, inp, params):
-            side = json.loads(meta_path.read_text(encoding="utf-8"))
+        reason, side = _stale_reason(out, meta_path, inp, params)
+        if reason is None:
+            _warn_degraded(side["n_fallback_rows"], side["n_low_n_rows"], side["n_admitted"])
             return StageResult(STAGE, [out, meta_path], skipped=True,
                                meta={**side, "dry_run": io.dry_run, "would_run": False})
-        reason = "output missing or input, parameters or sidecar changed"
     if io.dry_run:
         return StageResult(STAGE, [], skipped=False,
                            meta={"dry_run": True, "would_run": True, "rerun_reason": reason,
@@ -118,21 +165,13 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
 
     n_fallback = int(table["fallback_used"].sum())
     n_low = int(table["low_n"].sum())
-    if n_fallback:
-        log.warning(
-            "stage %s: %d of %d targets rest on the pairwise FALLBACK alignment (fallback_used=True), "
-            "which is not a true MSA; the ranking is not trustworthy.", STAGE, n_fallback, len(table))
-    if n_low:
-        log.warning(
-            "stage %s: %d of %d targets are low_n (their column holds fewer than "
-            "conservation.min_sequences standard residues); the ranking is statistically weak.",
-            STAGE, n_low, len(table))
+    _warn_degraded(n_fallback, n_low, len(table))
 
     sidecar = {**sel_meta, "stage": STAGE, "n_fallback_rows": n_fallback, "n_low_n_rows": n_low}
     io.out_dir.mkdir(parents=True, exist_ok=True)
     invalidate(out)
     write_csv(out, table, index=False)
     write_json(meta_path, sidecar)
-    write_manifest(out, [inp], params, {})
+    write_manifest(out, [inp], {**params, "sidecar_sha256": _sha256(meta_path)}, {})
     return StageResult(STAGE, [out, meta_path], skipped=False,
                        meta={**sidecar, "dry_run": False, "would_run": True, "rerun_reason": reason})
