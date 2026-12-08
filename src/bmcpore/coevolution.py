@@ -20,9 +20,36 @@ Conventions (they differ from the old script on purpose):
 * **NaN means no data, 0.0 is a measurement.** An invariant column has MI exactly ``0.0``; a pair
   with no row observed in both columns has MI ``NaN``. NaN is never turned into 0.0, ``apc_correct``
   keeps it NaN, and ``top_pairs`` never ranks it.
-* **Columns are the reference's.** Only alignment columns where the reference row is not ``-`` are
+* **Columns are the reference's, and that choice moves APC.** Only alignment columns where the reference row is not ``-`` are
   used, so matrix index ``k`` is reference residue ``k + 1`` (the same numbering as
-  :func:`bmcpore.conservation.conservation_table`).
+  :func:`bmcpore.conservation.conservation_table`). APC is *not* invariant to the column set it is
+  computed over, because the row means and the grand mean are taken over whatever columns are
+  present: the same raw MI of K37-S40 gives APC 0.2455 over the 94 reference columns and 0.1889 over
+  all 226 columns of the MUSCLE alignment (0.2505 vs 0.1971 on the pseudo-MSA), then indexed. The
+  insertion columns are mostly gaps and dilute the background. Restricting to reference columns is a
+  methodological choice made so matrix indices are residue numbers; it is not a neutral convention.
+
+What moved the K37-S40 number (measured; this is the record, do not re-attribute it)
+-------------------------------------------------------------------------------------
+The value that earlier weighted the epistasis model came from the notebook-era script, which differs
+from this module in *two* ways at once: the alignment (the pairwise pseudo-MSA) and the estimator
+(21-letter alphabet with the gap as a state, 0.5 pseudocount, columns over 50% gaps dropped). A 2x2
+over the two committed alignments separates them. K37-S40 MI-APC, reference columns only::
+
+                          pseudo-MSA (124 cols)   MUSCLE 5.3 (226 cols)
+    old estimator                0.1906                  0.3474
+    this module (plug-in)        0.2505                  0.2455
+
+* Port validation: the old estimator *with* its gap filter on the pseudo-MSA gives 0.1895 against
+  the originally published 0.1894, so the old method is reproduced faithfully (and so is this one).
+* Raw MI is strongly alignment-dependent (1.3285 bits on the pseudo-MSA, 0.7672 on MUSCLE), but APC
+  removes almost all of that: under this module's estimator the alignment shifts K37-S40 APC by only
+  -0.005. That is average-product correction doing its job, not a coincidence of this pair.
+* So the change from the published 0.1894 to 0.2455 is mostly the *estimator* change (plus the column
+  set), not the move off the pseudo-MSA. Under the old estimator the alignment moves the value the
+  other way and much further (+0.157). Do not describe the shift as caused by the pseudo-MSA.
+
+``tests/test_coevolution.py::test_k37_s40_apc_decomposition_is_pinned`` pins these numbers.
 """
 from __future__ import annotations
 
@@ -126,6 +153,17 @@ def apc_correct(mi: np.ndarray) -> np.ndarray:
         out = mi - np.outer(row, row) / grand
     np.fill_diagonal(out, 0.0)
     return out
+
+
+def shared_counts(codes: np.ndarray) -> np.ndarray:
+    """``(L, L)`` integer matrix: rows holding a standard residue in both columns (``n_shared``).
+
+    This is the support behind each MI cell (the diagonal is the column's own depth). ``0`` means the
+    pair's MI is NaN. It is how a reader judges a pair whose columns are each deep but overlap
+    little; plug-in MI is not corrected for that thinness.
+    """
+    valid = (np.asarray(codes) >= 0).astype(np.float64)
+    return np.rint(valid.T @ valid).astype(np.int64)
 
 
 def top_pairs(apc: np.ndarray, resnums, n: int) -> pd.DataFrame:

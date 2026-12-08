@@ -182,3 +182,21 @@ The default is the live query. Using the committed set is an explicit opt-in
 (`StageIO(from_file=Path("inputs/pdua/homologs.fasta"))`; the CLI will expose it as `--from-file`), and the stage then
 writes `fetch_meta.json` with `source: committed_file`, the file's path and its SHA-256.
 It never presents the committed set as a fresh fetch.
+
+## What changed the K37-S40 coevolution number (and what did not)
+
+The pore-pair MI-APC that earlier weighted an epistasis model (0.1894) was computed on the legacy
+pseudo-MSA *and* with a different estimator (21-letter alphabet with the gap as a state, 0.5
+pseudocount, gap-heavy columns dropped). Stage 05 uses a plug-in estimator over the 20 standard
+residues on the reference columns. Measured 2x2 (reference columns only):
+
+| K37-S40 MI-APC | pseudo-MSA | MUSCLE 5.3 |
+|---|---|---|
+| old estimator | 0.1906 | 0.3474 |
+| stage 05 estimator | 0.2505 | 0.2455 |
+
+The old estimator with its gap filter reproduces the published value on the pseudo-MSA (0.1895 vs
+0.1894). Raw MI is strongly alignment-dependent (1.3285 vs 0.7672 bits) but APC removes almost all of
+that, so the move from 0.1894 to 0.2455 is mostly the estimator, not the alignment. APC also depends
+on the column set (0.1889 over all 226 MUSCLE columns). Full discussion in the docstring of
+`src/bmcpore/coevolution.py`; pinned by `tests/test_coevolution.py::test_k37_s40_apc_decomposition_is_pinned`.

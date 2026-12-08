@@ -11,9 +11,11 @@ Outputs (all in the stage directory):
     measured zero. In ``mi_raw`` the diagonal is the column entropy, in ``mi_apc`` it is ``0.0``
     (undefined, excluded from the correction).
 ``top_coevolving_pairs.csv``
-    The ``TOP_N`` highest-APC pairs: ``i, j, ref_aa_i, ref_aa_j, apc, mi_raw, aligner, fallback_used,
+    The ``TOP_N`` highest-APC pairs: ``i, j, ref_aa_i, ref_aa_j, apc, mi_raw, n_shared, aligner, fallback_used,
     low_n``. A pair's ``low_n`` is ``low_n_i OR low_n_j``: its MI is untrustworthy if either column
-    is thin. Pairs with no measurement (NaN) are not ranked.
+    is thin. ``n_shared`` is the number of sequences holding a standard residue in both columns: the
+    direct support for that pair's MI, which ``low_n`` (per-column depth) cannot show when two deep
+    columns overlap little because of gap patterns. Pairs with no measurement (NaN) are not ranked.
 ``coevolution_meta.json``
     The measured counts (which are cross-checked against the CSVs before a no-op is trusted), the
     provenance, ``pore_pair`` (the APC of the configured pore positions) and the recorded reason the
@@ -34,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from bmcpore.align import find_reference_row
-from bmcpore.coevolution import _mi_from_codes, apc_correct, reference_columns, top_pairs
+from bmcpore.coevolution import _mi_from_codes, apc_correct, reference_columns, shared_counts, top_pairs
 from bmcpore.config import RegimeConfig, StageResult
 from bmcpore.fasta import read_fasta
 from bmcpore.io import is_current, write_manifest
@@ -48,7 +50,7 @@ STAGE = "05_coevolution"
 RAW, APC, PAIRS, META = "mi_raw.csv", "mi_apc.csv", "top_coevolving_pairs.csv", "coevolution_meta.json"
 TOP_N = 50
 _PROVENANCE = ["aligner", "fallback_used", "low_n"]
-_PAIR_COLUMNS = ["i", "j", "ref_aa_i", "ref_aa_j", "apc", "mi_raw"] + _PROVENANCE
+_PAIR_COLUMNS = ["i", "j", "ref_aa_i", "ref_aa_j", "apc", "mi_raw", "n_shared"] + _PROVENANCE
 
 log = logging.getLogger(__name__)
 
@@ -70,8 +72,9 @@ def _params(cfg: RegimeConfig) -> dict:
 
 
 def _contact_reason(cfg: RegimeConfig) -> str:
-    return (f"structure {cfg.structure.wt_pdb} is produced by stage 06 and the mapping from its residue "
-            "numbering to the reference numbering is not validated yet; contact_vs_apc.csv is not written")
+    return (f"contact_vs_apc.csv is not written: the structure {cfg.structure.wt_pdb} is produced by stage 06, "
+            "which does not exist yet, so the file is absent, and the mapping from PDB residue numbering to "
+            "reference numbering is unvalidated, so distances computed now could be silently misassigned")
 
 
 def _warn_degraded(fallback: bool, n_low_cols: int, n_low_pairs: int, n_pairs: int, n_res: int) -> None:
@@ -125,6 +128,7 @@ def _measured(out_dir: Path) -> dict:
         "n_top_pairs": len(top),
         "n_top_low_n": int(top["low_n"].astype(bool).sum()),
         "n_top_fallback": int(top["fallback_used"].astype(bool).sum()),
+        "min_top_n_shared": int(top["n_shared"].min()) if len(top) else None,
     }
 
 
@@ -224,6 +228,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     prov = pd.DataFrame({"aligner": meta["aligner"], "fallback_used": meta["fallback_used"], "low_n": low_col},
                         index=pd.Index(resnums, name="residue_num"))
 
+    shared = shared_counts(codes)
     top = top_pairs(apc, resnums, TOP_N)
     pos = {r: k for k, r in enumerate(resnums)}
     a = top["i"].map(pos).to_numpy(dtype=int)
@@ -231,7 +236,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     table = pd.DataFrame({
         "i": top["i"].to_numpy(), "j": top["j"].to_numpy(),
         "ref_aa_i": [ref_aa[k] for k in a], "ref_aa_j": [ref_aa[k] for k in b],
-        "apc": top["apc"].to_numpy(), "mi_raw": mi[a, b],
+        "apc": top["apc"].to_numpy(), "mi_raw": mi[a, b], "n_shared": shared[a, b],
         "aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
         "low_n": low_col[a] | low_col[b],
     })[_PAIR_COLUMNS]
@@ -245,6 +250,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
         "n_nan_pairs": int(np.isnan(mi[np.triu_indices(n_res, 1)]).sum()),
         "n_top_pairs": len(table), "n_top_low_n": int(table["low_n"].sum()),
         "n_top_fallback": int(table["fallback_used"].sum()),
+        "min_top_n_shared": int(table["n_shared"].min()) if len(table) else None,
         "pore_pair": _pore_pair(cfg, apc, mi, resnums),
         "contact_output": None, "contact_skipped_reason": _contact_reason(cfg),
     }

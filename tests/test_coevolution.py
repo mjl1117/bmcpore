@@ -587,3 +587,85 @@ def test_s05_a_matrix_cell_blanked_after_the_fact_is_noticed_and_rebuilt(tmp_pat
     m.to_csv(tmp_path / "mi_apc.csv", index=False)
     res = s05.run(make_cfg(), StageIO(tmp_path))
     assert res.skipped is False and side(tmp_path)["n_nan_pairs"] == 0
+
+
+# ── n_shared, the contact-skip reason, and the K37-S40 decomposition ─────────
+
+def test_shared_counts_is_rows_standard_in_both_columns():
+    from bmcpore.coevolution import reference_columns, shared_counts
+    recs = [("ref", "AAAA"), ("a", "A-AX"), ("b", "-AA-"), ("c", "AA-A"), ("d", "a-aa")]
+    codes, _, _ = reference_columns(recs, 0)
+    n = shared_counts(codes)
+    assert n.dtype.kind == "i" and (n == n.T).all()
+    assert n[0, 1] == 2 and n[0, 2] == 3 and n[1, 3] == 2 and n[0, 3] == 3 and n[2, 3] == 2
+    assert n[0, 0] == 4  # the diagonal is the column's own depth
+
+
+def test_s05_pairs_n_shared_matches_an_independent_count_and_sees_gap_overlap(tmp_path):
+    """Each column is deep (>= min_sequences) yet the pair shares few rows: low_n is False, n_shared says why."""
+    recs = [("t1 a", "ACG-"), ("t2 b", "A-GC"), ("t3 c", "ACG-"), (REF, "ACGC"), ("t5 e", "A-GC"),
+            ("t6 f", "ACG-"), ("t7 g", "A-GC"), ("t8 h", "ACGC")]
+    write_align(tmp_path, records=recs)
+    s05.run(make_cfg(min_sequences=4), StageIO(tmp_path))
+    df = pairs(tmp_path)
+    cols = ["".join(s[c] for _, s in recs) for c in range(4)]
+    for _, r in df.iterrows():
+        ci, cj = cols[int(r["i"]) - 1], cols[int(r["j"]) - 1]
+        assert r["n_shared"] == sum(1 for x, y in zip(ci, cj) if x != "-" and y != "-")
+    row = df[(df["i"] == 2) & (df["j"] == 4)].iloc[0]
+    assert row["n_shared"] == 2 and bool(row["low_n"]) is False  # columns 2 and 4 hold 5 residues each
+    assert df["n_shared"].dtype.kind == "i"
+    assert side(tmp_path)["min_top_n_shared"] == int(df["n_shared"].min())
+
+
+def test_s05_a_pairs_n_shared_edited_after_the_fact_is_noticed(tmp_path):
+    write_align(tmp_path)
+    s05.run(make_cfg(), StageIO(tmp_path))
+    t = pairs(tmp_path)
+    t["n_shared"] = 999
+    t.to_csv(tmp_path / "top_coevolving_pairs.csv", index=False)
+    assert s05.run(make_cfg(), StageIO(tmp_path)).skipped is False
+    assert pairs(tmp_path)["n_shared"].max() <= 8
+
+
+def test_s05_contact_skip_reason_says_why_not_merely_that_it_was_skipped(tmp_path):
+    write_align(tmp_path)
+    reason = s05.run(make_cfg(), StageIO(tmp_path)).meta["contact_skipped_reason"]
+    assert "stage 06" in reason and "numbering" in reason and "contact_vs_apc.csv" in reason
+
+
+def _k37_s40(path, all_columns=False):
+    from bmcpore.align import find_reference_row
+    from bmcpore.coevolution import _encode, _mi_from_codes, reference_columns
+    recs = read_fasta(path)
+    row = find_reference_row(recs, "P0A1C7")
+    if all_columns:
+        ref = recs[row][1]
+        keep = [c for c, ch in enumerate(ref) if ch != "-"]
+        full = _mi_from_codes(_encode([s for _, s in recs]))
+        mi, apc = full[np.ix_(keep, keep)], apc_correct(full)[np.ix_(keep, keep)]
+    else:
+        codes, _, _ = reference_columns(recs, row)
+        mi = _mi_from_codes(codes)
+        apc = apc_correct(mi)
+    return float(apc[36, 39]), float(mi[36, 39])
+
+
+def test_k37_s40_apc_decomposition_is_pinned():
+    """Raw MI is alignment-dependent; APC removes nearly all of it. Pin both so neither the estimator nor
+    the column set can move the published K37-S40 number silently.
+
+    Tolerance 1e-4: the values are deterministic float64 computations quoted to 4 decimals, so 1e-4
+    admits only rounding, yet is ~50x smaller than the 0.0056 column-set effect it must detect and
+    far below the 0.005 alignment effect on APC.
+    """
+    legacy = ROOT / "inputs" / "pdua" / "aligned_legacy_pseudomsa.fasta"
+    apc_pseudo, mi_pseudo = _k37_s40(legacy)
+    apc_real, mi_real = _k37_s40(CANONICAL)
+    assert apc_pseudo == pytest.approx(0.2505, abs=1e-4) and mi_pseudo == pytest.approx(1.3285, abs=1e-4)
+    assert apc_real == pytest.approx(0.2455, abs=1e-4) and mi_real == pytest.approx(0.7672, abs=1e-4)
+    # the finding: raw MI differs by 0.56 bits between alignments, APC by only 0.005
+    assert abs(mi_pseudo - mi_real) > 0.5 and abs(apc_pseudo - apc_real) < 0.01
+    # column-set sensitivity: same raw MI, different APC when computed over every column
+    assert _k37_s40(CANONICAL, all_columns=True)[0] == pytest.approx(0.1889, abs=1e-4)
+    assert _k37_s40(legacy, all_columns=True)[0] == pytest.approx(0.1971, abs=1e-4)
