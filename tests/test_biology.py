@@ -87,8 +87,8 @@ def test_T2_pore_segment_reads_IGSGL(records, cfg):
 def test_T3_S40_is_the_modal_residue_among_pduA_gene_records(records, cfg):
     """The published claim concerns PduA ORTHOLOGS. The scope is the gene symbol (GN=pduA) and is
     asserted non-empty: a modal-residue test over an empty subset passes vacuously. (The free-text
-    description is a worse scope: PduA and PduJ are 80% identical and annotation names PduJ-like
-    proteins "PduA"; see the description-scope test below.)"""
+    description is a worse scope: the 58 records it adds beyond GN=pduA are numbered copies
+    (pduA_N, 35) or locus-tagged records (23), none GN=pduJ, and read G 34 / S 18 at position 40.)"""
     pdua = V.select_by_gene(records, "pduA")
     assert len(pdua) > 0, "the pduA subset is empty: the test would pass vacuously"
     assert len(pdua) < 0.25 * len(records), "the subset has grown to the whole family: scope was lost"
@@ -102,7 +102,15 @@ def test_T3_description_scope_is_reported_but_not_asserted(records, cfg):
     different set from the gene-named one, which is why T3 does not use it. No claim about its mode."""
     by_desc = V.select_by_description(records, "PduA")
     assert len(by_desc) > 0
-    assert {h for h, _ in by_desc} != {h for h, _ in V.select_by_gene(records, "pduA")}
+    gene = {h for h, _ in V.select_by_gene(records, "pduA")}
+    assert {h for h, _ in by_desc} != gene
+    extra = [r for r in by_desc if r[0] not in gene]
+    assert extra and not any("GN=pduJ" in h for h, _ in extra)  # the remainder is not PduJ-annotated
+    # a measurement, not the hypothesis: the remainder is G-enriched, which is why it is not the scope
+    col = V.modal_residue_at(records, "P0A1C7", 40).column
+    from collections import Counter
+    c = Counter(s[col] for _, s in extra)
+    assert c["G"] > c["S"]
 
 
 def test_T3_scope_matters_the_family_wide_mode_is_not_S(records, cfg):

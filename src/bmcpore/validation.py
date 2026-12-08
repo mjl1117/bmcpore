@@ -12,9 +12,14 @@ ASSERTED (see ``tests/test_biology.py`` and ``scripts/check_biology.py``)
         (``GN=pduA``), a non-empty, explicitly scoped subset. Over the whole family column 40 is
         mostly the family GSG glycine (G 55.9% / S 28.7%); that is not a contradiction of the
         ortholog claim. The scope is the GENE symbol, not the free-text description: records whose
-        description names PduA split G 43 / S 42 (n=102), because PduA and PduJ are 80% identical
-        and annotation pipelines name PduJ-like proteins "PduA". ``select_by_description`` is kept
-        and the script reports that tie, so the choice of scope is visible and not hidden.
+        description names PduA split G 43 / S 42 (n=102). That scope was tried first and fails;
+        the gene scope was adopted after seeing it, and ``select_by_description`` is kept with the
+        script reporting the tie so the choice is visible. Measured on the MUSCLE alignment, the 58
+        records in the description scope but not the gene scope read G 34 / S 18 / A 3 / N 1 at
+        position 40 and carry numbered copies (``pduA_N``, 35 records: pduA_1 x11, pduA_2 x11,
+        pduA_3 x8, five others) or locus tags (23 records); none carries ``GN=pduJ``. The G
+        enrichment tracks numbered copies and locus-tagged records. Where those paralogous copies
+        come from is not established here.
     T4  neighbour count (burial) is negatively correlated with mutability, and buried-tercile mean
         mutability is below exposed-tercile, both at p < 0.05: the generic structural prior.
     T5  H + KL(p || uniform) = log2(20) in every observed column (pure mathematics).
