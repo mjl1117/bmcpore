@@ -33,4 +33,5 @@ it look like evidence for the hypothesis it was never testing.
 | `test_verify_conservation.py` | The independent conservation re-derivation |
 | `test_docs_testing.py` | That `docs/testing.md` still describes the real suite |
 | `test_directory_docs.py` | That every directory has a README naming the files actually in it |
+| `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
 | `fixtures/` | Small hand-written inputs |

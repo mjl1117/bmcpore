@@ -23,6 +23,12 @@ def test_classify_clash_reads_the_fa_rep_fraction_of_the_total():
     assert classify_clash(VariantScore(total=100.0, fa_rep=30.0, trials=(100.0,)), 0.5) is False
 
 
+def test_classify_clash_measures_against_the_magnitude_of_a_negative_total():
+    # Rosetta totals are negative. Without abs(), a negative total would flag every variant.
+    assert classify_clash(VariantScore(total=-100.0, fa_rep=60.0, trials=(-100.0,)), 0.5) is True
+    assert classify_clash(VariantScore(total=-100.0, fa_rep=30.0, trials=(-100.0,)), 0.5) is False
+
+
 def test_classify_clash_is_false_when_fa_rep_is_absent_rather_than_guessing():
     absent = VariantScore(total=100.0, fa_rep=float("nan"), trials=(100.0,))
     assert classify_clash(absent, 0.5) is False

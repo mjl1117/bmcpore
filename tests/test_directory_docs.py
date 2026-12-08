@@ -1,7 +1,8 @@
 """Every tracked directory documents itself, and that documentation names what is actually there.
 
-Reads ``git ls-files`` instead of walking the filesystem, so untracked scratch cannot fail the
-suite and no tracked file can escape documentation.
+Reads the git index plus untracked files that are not gitignored, instead of walking the
+filesystem. Gitignored scratch therefore cannot fail the suite, while a new file that is neither
+ignored nor documented fails immediately, before it is committed.
 
 These tests are written against a discovery step that could silently find nothing, which would
 make them pass with no work done. Each one therefore asserts that discovery found the known
@@ -20,10 +21,11 @@ _KNOWN = {"configs", "docs", "inputs/pdua", "scripts", "src", "src/bmcpore", "sr
 
 
 def _tracked() -> list[str]:
-    """Repository-relative paths of every tracked file, from the git index."""
-    r = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, cwd=ROOT)
+    """Repository-relative paths of tracked files and untracked files that are not gitignored."""
+    r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                       capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr
-    return [p for p in r.stdout.split("\0") if p]
+    return sorted({p for p in r.stdout.split("\0") if p})
 
 
 def _layout() -> dict[str, tuple[set[str], set[str]]]:

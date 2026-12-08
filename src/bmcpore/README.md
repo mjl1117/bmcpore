@@ -16,4 +16,5 @@ The package. Modules are split by responsibility; the pipeline stages that compo
 | `coevolution.py` | Mutual information with the average-product correction |
 | `validation.py` | Published residue claims and the evidence tag for each |
 | `io/` | Idempotence and resume helpers |
+| `rosetta/` | The Rosetta scoring protocol and the PyRosetta-backed scoring and docking modules |
 | `stages/` | One module per pipeline stage, plus the registry |
