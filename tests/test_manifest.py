@@ -170,7 +170,7 @@ def test_failed_write_leaves_no_tmp_file(files, monkeypatch):
     assert sorted(p.name for p in out.parent.iterdir()) == ["i.fasta", "o.csv"]
 
 
-# ── output hashing (Ruling 53) ───────────────────────────────────────────────
+# ── output hashing ───────────────────────────────────────────────
 #
 # A manifest vouches for the output it sits beside, so it hashes that output as
 # well as the inputs. Every test below edits an OUTPUT and nothing else.

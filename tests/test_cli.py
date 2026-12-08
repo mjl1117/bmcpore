@@ -236,7 +236,7 @@ def test_a_missing_from_file_is_exit_1_with_the_path(tmp_path, capsys):
 
 @needs_aligner
 def test_run_all_until_04_completes_from_clean_and_rerun_is_a_noop(small_set, tmp_path, capsys):
-    """The phase 1 exit criterion, on 40 sequences so it finishes in seconds."""
+    """The five implemented stages run end to end, on 40 sequences so it finishes in seconds."""
     argv = ["run", "all", "--config", CFG, "--out", str(tmp_path / "o"), "--until", "04_select_targets",
             "--from-file", str(small_set)]
     rc, first, err = _run(argv, capsys)

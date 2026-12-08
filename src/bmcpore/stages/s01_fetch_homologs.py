@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 _LOW_DEPTH = (
     "stage %s: only %d sequences (reference included), below conservation.min_sequences=%d. "
     "Per-column Shannon entropy over 20 states is statistically weak at this depth, so the "
-    "conservation table and every SSM target ranked from it are low-confidence; stage 03 "
+    "conservation table and every SSM target ranked from it are low-confidence; stage 03 (conservation) "
     "will mark them low_n. UniRef rebuilds can shrink a cluster (this query once returned "
     "2,118 hits and later 79); use --from-file with the committed set to reproduce the "
     "published inputs."
@@ -177,7 +177,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     min_seqs = cfg.conservation.min_sequences
     fetch_meta.update(min_sequences=min_seqs, below_min_sequences=len(records) < min_seqs)
     if fetch_meta["below_min_sequences"]:
-        # A warning plus a flag that travels with the data (stage 03's `low_n`), not a refusal:
+        # A warning plus a flag that travels with the data (the `low_n` flag set by stage 03, conservation), not a refusal:
         # a user may legitimately explore a small set, but must not mistake it for a robust one.
         log.warning(_LOW_DEPTH, STAGE, len(records), min_seqs)
 

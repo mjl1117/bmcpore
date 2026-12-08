@@ -19,7 +19,7 @@ class StageIO:
     ``force``    run even when the output is current (CLI ``--force``).
     ``dry_run``  decide and report, but write nothing and touch no network or
                  aligner (CLI ``--dry-run``).
-    ``from_file`` explicit opt-in (CLI ``--from-file``) for stage 01 to use a
+    ``from_file`` explicit opt-in (CLI ``--from-file``) for stage 01 (homolog fetch) to use a
                  committed homolog FASTA instead of the live UniProt query.
                  ``None`` (the default) means the live query; a committed file
                  is never preferred silently. Other stages ignore it.

@@ -81,7 +81,7 @@ def admitted(df: pd.DataFrame, threshold: float, gap_threshold: float) -> set[in
 
 
 def pipeline_targets(df: pd.DataFrame, cfg: RegimeConfig) -> set[int]:
-    """The residue numbers stage 04 would select; empty (and flagged by the caller) if the selection is vacuous."""
+    """The residue numbers stage 04 (target selection) would select; empty (and flagged by the caller) if the selection is vacuous."""
     try:
         selected, _ = select_targets(df, cfg.targets, cfg.conservation.gap_threshold)
     except VacuousFilterError:
@@ -180,7 +180,7 @@ def report(tables: dict[str, pd.DataFrame], lengths: dict[str, int], baseline: s
         L.append(f"{k:<16}{lengths[k]:>8}{c['mean_mutability']:>9.4f}{c['delta_mutability']:>+8.4f}{c['pearson']:>7.3f}"
                  f"{c['spearman']:>7.3f}{c['mean_n_aa_types']:>8.2f}{c['delta_n_aa_types']:>+7.2f}"
                  f"{len(targets[k]):>9}{jaccard(targets[baseline], targets[k]):>9.4f}")
-    L.append("  * baseline.  targets = stage 04's rank-selected set; jaccard = overlap of that set with the baseline's.")
+    L.append("  * baseline.  targets = the rank-selected set from stage 04 (target selection); jaccard = overlap of that set with the baseline's.")
     for k in others:
         c = compare(base, tables[k])
         L.append(f"  {k}: ref_aa agrees at {c['ref_aa_agree']}/{c['n_shared']} shared positions")

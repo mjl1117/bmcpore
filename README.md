@@ -53,8 +53,8 @@ than relying on this paragraph.
 
 Nothing in this repository as it currently stands requires PyRosetta — stages 01–05 are pure
 sequence and coordinate analysis using numpy, pandas, scipy and Biopython. The `rosetta:` block in
-each config is reserved for the ddG stages described under *What is not here yet*, and Phase 1
-never reads it. If you add those stages, the licence is yours to obtain.
+each config is reserved for the ddG stages described under *What is not here yet*, and no stage
+currently in the repository reads it. If you add those stages, the licence is yours to obtain.
 
 ## Install
 

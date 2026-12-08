@@ -82,8 +82,8 @@ def _stale_reason(out: Path, meta_path: Path, inp: Path, params: dict) -> tuple[
 
     The manifest hashes the input CSV, the parameters and both outputs (the table and the sidecar),
     so an edit to either artifact forces a rerun. Two older checks are kept deliberately, as
-    defence in depth, and are now redundant with the output hashes; unifying them belongs to the
-    Phase 2 stage convention:
+    defence in depth, and are now redundant with the output hashes; unifying them is future work on the
+    stage convention:
 
     * the sidecar's SHA-256 is part of the compared params, so editing any field of it forces a rerun;
     * the counts the sidecar reports are recomputed from ``ssm_targets.csv``, so a sidecar and a

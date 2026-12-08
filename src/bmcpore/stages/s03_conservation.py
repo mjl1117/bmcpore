@@ -10,7 +10,7 @@ are the same on every row of a run and exist so a degraded result can never be r
                    non-bool value rather than defaulting to ``False``.
 ``low_n``          ``True`` on a row whose column holds fewer than ``conservation.min_sequences``
                    standard residues. Per column, not per file: a column that is mostly gaps is
-                   thin even in a deep alignment. Never a refusal; stage 04 carries it forward.
+                   thin even in a deep alignment. Never a refusal; stage 04 (target selection) carries it forward.
 
 Unobserved positions keep ``NaN`` scores (an empty CSV cell), never ``0.0``; see
 :func:`bmcpore.conservation.conservation_table`.
@@ -69,7 +69,7 @@ def _stored_low_n(out: Path) -> tuple[int, int]:
 
     ``(0, 0)`` skips the ``n_low`` warning below, so an unreadable table would make a degradation
     *warning* go silent, and silence reads as "clean". It therefore says the state is unknown
-    instead, in the same style stage 05 uses for an uncomputed depth state. Narrow in practice:
+    instead, in the same style stage 05 (coevolution) uses for an uncomputed depth state. Narrow in practice:
     ``is_current`` has already vouched for this file, and the ``fallback_used`` warning above is
     driven by the sidecar rather than by the CSV, so the headline degradation still fires.
     """

@@ -591,7 +591,7 @@ def test_s05_a_matrix_cell_blanked_after_the_fact_is_noticed_and_rebuilt(tmp_pat
 
 
 def test_s05_a_finite_apc_value_edited_after_the_fact_makes_the_stage_rerun(tmp_path):
-    """Ruling 53 end to end: 0.2 -> 0.9 changes no count, so only the output hash can catch it."""
+    """Output hashing end to end: 0.2 -> 0.9 changes no count, so only the output hash can catch it."""
     write_align(tmp_path)
     s05.run(make_cfg(), StageIO(tmp_path))
     recorded = side(tmp_path)

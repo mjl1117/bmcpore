@@ -6,7 +6,7 @@ Outputs (all in the stage directory):
     ``L x L`` matrices, ``L`` the reference length, indexed by ``residue_num`` with one column per
     reference residue (named ``"1"`` .. ``"L"``), followed by three provenance columns on every row:
     ``aligner``, ``fallback_used`` (both copied from ``align_meta.json``) and ``low_n`` (this
-    *column's* flag: fewer than ``conservation.min_sequences`` standard residues, counted as stage 03
+    *column's* flag: fewer than ``conservation.min_sequences`` standard residues, counted as stage 03 (conservation)
     counts them). A blank cell is a pair with no row observed in both columns (no data); ``0.0`` is a
     measured zero. In ``mi_raw`` the diagonal is the column entropy, in ``mi_apc`` it is ``0.0``
     (undefined, excluded from the correction).
@@ -82,8 +82,8 @@ def _params(cfg: RegimeConfig) -> dict:
 
 
 def _contact_reason(cfg: RegimeConfig) -> str:
-    return (f"contact_vs_apc.csv is not written: the structure {cfg.structure.wt_pdb} is produced by stage 06, "
-            "which does not exist yet, so the file is absent, and the mapping from PDB residue numbering to "
+    return (f"contact_vs_apc.csv is not written: the structure {cfg.structure.wt_pdb} is produced by stage 06 (structure preparation), "
+            "which does not exist in this repository yet, so the file is absent, and the mapping from PDB residue numbering to "
             "reference numbering is unvalidated, so distances computed now could be silently misassigned")
 
 
@@ -159,7 +159,7 @@ def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str 
     sidecar's SHA-256 joins the compared params, and every count the sidecar reports is recomputed
     from the CSVs. Both are now redundant with the output hashes -- the sidecar is hashed as an
     output too -- but they are tested and this is the one area where a drift bug has already
-    shipped; unifying them belongs to the Phase 2 stage convention. Any problem is "not current",
+    shipped; unifying them is future work on the stage convention. Any problem is "not current",
     never an exception.
     """
     meta_path, out = out_dir / META, out_dir / PAIRS

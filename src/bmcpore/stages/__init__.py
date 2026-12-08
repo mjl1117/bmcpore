@@ -1,7 +1,7 @@
 """Pipeline stages and the ``STAGES`` registry.
 
-Stage interface (every stage follows it; Task 7's CLI relies on it)
--------------------------------------------------------------------
+Stage interface (every stage follows it; the CLI relies on it)
+--------------------------------------------------------------
 Each stage module defines ``STAGE`` (its registry key, e.g. ``"02_align"``) and::
 
     def run(cfg: RegimeConfig, io: StageIO) -> StageResult
@@ -17,7 +17,7 @@ Each stage module defines ``STAGE`` (its registry key, e.g. ``"02_align"``) and:
   subprocess (an aligner is never launched, not even for a version probe). It returns
   ``skipped=True`` when the output is current, otherwise ``skipped=False``; in both cases ``meta``
   carries ``dry_run=True`` and ``would_run``. A dry run never raises because a tool is missing: if
-  the work could not start (for stage 02, no aligner and no fallback opt-in) it returns
+  the work could not start (for stage 02, alignment: no aligner and no fallback opt-in) it returns
   ``would_run=False`` with the reason in ``meta["blocked_by"]``. Because tools are not probed,
   currency is judged against the tools recorded in the existing manifest, and ``meta["tool_check"]``
   says so. Invariant: ``StageResult.outputs`` lists only files that exist, so a dry run that

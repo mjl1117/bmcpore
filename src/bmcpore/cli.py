@@ -19,8 +19,8 @@ Exit codes: 0 success; 1 a stage failed (message on stderr, the run stops there)
 line or the config was unusable. A dry run is a question, so it exits 0 even when a stage reports
 that it could not start; the report says why.
 
-``--from-file`` is stage 01's explicit opt-in to a committed homolog FASTA in place of the live
-UniProt query. Other stages ignore it. Stage 01 otherwise reaches the network.
+``--from-file`` is the explicit opt-in, for stage 01 (homolog fetch), to a committed homolog FASTA in place
+of the live UniProt query. Other stages ignore it. Stage 01 otherwise reaches the network.
 """
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--dry-run", action="store_true",
                    help="report what would run; write nothing, start no subprocess, make no request")
     r.add_argument("--from-file", type=Path, default=None,
-                   help="stage 01: use this committed homolog FASTA instead of the live UniProt query")
+                   help="stage 01 (homolog fetch): use this committed homolog FASTA instead of the live UniProt query")
     r.add_argument("--traceback", action="store_true",
                    help="on a stage failure, re-raise with the full traceback instead of a one-line message")
     return p

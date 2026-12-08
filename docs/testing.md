@@ -60,7 +60,7 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 | marker | count | what | why it is not in the default run |
 |---|---|---|---|
 | `network` | 6 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef | they need the internet and a UniRef release that still returns what the test expects. A default run must work offline. |
-| `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
+| `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
 
 The count at the end of a default run reads `N passed, 7 deselected`.
 

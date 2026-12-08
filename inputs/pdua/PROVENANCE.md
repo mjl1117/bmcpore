@@ -68,8 +68,8 @@ Input order and headers are those of `homologs.fasta`; MUSCLE reorders the rows 
 from row 0 to row 162), which is why the reference is located by `find_reference_row` and never by
 position. Every sequence is unchanged when gaps are removed.
 
-Stage 02 reproduces it. With the shipped `configs/pdua.yaml` (`alignment.super5_above: 5000`, so
-1,082 sequences use `-align`), running stage 01 with `--from-file inputs/pdua/homologs.fasta` and then
+Stage 02 (alignment) reproduces it. With the shipped `configs/pdua.yaml` (`alignment.super5_above: 5000`, so
+1,082 sequences use `-align`), running stage 01 (homolog fetch) with `--from-file inputs/pdua/homologs.fasta` and then
 stage 02 writes an `aligned.fasta` that is **byte-identical** to `aligned_muscle5.fasta` (226 columns,
 reference at row 162, `fallback_used: False`). `tests/test_committed_inputs.py` checks exactly that
 (`pytest -m slow`, about five minutes, deselected by default).
@@ -187,7 +187,7 @@ It never presents the committed set as a fresh fetch.
 
 The pore-pair MI-APC that earlier weighted an epistasis model (0.1894) was computed on the legacy
 pseudo-MSA *and* with a different estimator (21-letter alphabet with the gap as a state, 0.5
-pseudocount, gap-heavy columns dropped). Stage 05 uses a plug-in estimator over the 20 standard
+pseudocount, gap-heavy columns dropped). Stage 05 (coevolution) uses a plug-in estimator over the 20 standard
 residues on the reference columns. Measured 2x2 (reference columns only):
 
 | K37-S40 MI-APC | pseudo-MSA | MUSCLE 5.3 |
