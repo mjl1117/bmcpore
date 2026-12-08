@@ -65,11 +65,23 @@ def _warn_degraded(meta: dict, n_rows: int, n_low: int, min_seqs: int, n_seq: in
 
 
 def _stored_low_n(out: Path) -> tuple[int, int]:
-    """``(low_n rows, rows)`` of an existing table; ``(0, 0)`` if it cannot be read."""
+    """``(low_n rows, rows)`` of an existing table; ``(0, 0)`` if it cannot be read.
+
+    ``(0, 0)`` skips the ``n_low`` warning below, so an unreadable table would make a degradation
+    *warning* go silent, and silence reads as "clean". It therefore says the state is unknown
+    instead, in the same style stage 05 uses for an uncomputed depth state. Narrow in practice:
+    ``is_current`` has already vouched for this file, and the ``fallback_used`` warning above is
+    driven by the sidecar rather than by the CSV, so the headline degradation still fires.
+    """
     try:
         col = pd.read_csv(out, usecols=["low_n"])["low_n"]
         return int(col.astype(bool).sum()), len(col)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning(
+            "stage %s: the low_n state could not be read from %s (%s), so no low_n statement can "
+            "be made; its absence here does not mean the alignment is deep enough.",
+            STAGE, out.name, exc,
+        )
         return 0, 0
 
 

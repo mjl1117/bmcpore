@@ -207,6 +207,19 @@ def test_s03_no_op_still_warns_about_low_n_rows_and_stays_quiet_when_clean(tmp_p
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
+def test_s03_an_unreadable_stored_table_says_the_low_n_state_is_unknown(tmp_path, caplog):
+    """A degradation warning that goes silent on a corrupt artifact reads as "clean"; it must not."""
+    write_align(tmp_path)
+    s03.run(make_cfg(min_sequences=100), StageIO(tmp_path))
+    out = tmp_path / "conservation.csv"
+    out.write_text("residue_num,ref_aa\n1,A\n")  # no low_n column: the state cannot be read
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s03.__name__):
+        assert s03._stored_low_n(out) == (0, 0)
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("could not be read" in m and "does not mean the alignment is deep enough" in m for m in msgs)
+
+
 def test_s03_reruns_when_min_sequences_changes(tmp_path):
     write_align(tmp_path)
     s03.run(make_cfg(min_sequences=2), StageIO(tmp_path))

@@ -60,9 +60,10 @@ DOCUMENTED, NOT ASSERTED
       K26A/S40Q at 2.79 angstrom and 4RBV is PduA K26A/S40GSG at 3.10 angstrom, all Salmonella
       enterica serovar Typhimurium LT2 and citing Chowdhury et al. 2015 [DB]. Each is a DOUBLE mutant
       that carries the K26A edge mutation alongside the pore mutation, not a clean S40 single mutant.
-      4RBT and 4QIF, and the claim that the five structures (4RBT, 4RBV, 4QIF, 4QIG, 4RBU) were all
-      built in a K26A background "that mitigates crystallographic problems that often arise from the
-      side-by-side aggregation of hexameric units" [BRIEF; quotation not re-checked].
+      4RBT and 4QIF were not read from their own database entries, and neither was the claim that
+      the five structures (4RBT, 4RBV, 4QIF, 4QIG, 4RBU) were all built in a K26A background "that
+      mitigates crystallographic problems that often arise from the side-by-side aggregation of
+      hexameric units": both come from the brief [BRIEF; quotation not re-checked].
     * The K26/N29/R79 triad. Sinha et al. 2014, "Alanine Scanning Mutagenesis Identifies an
       Asparagine-Arginine-Lysine Triad Essential to Assembly of the Shell of the Pdu
       Microcompartment", J Mol Biol 426(12):2328-2345, PMID 24747050, doi:10.1016/j.jmb.2014.04.012,
@@ -71,10 +72,12 @@ DOCUMENTED, NOT ASSERTED
       crucial for stabilising the shell [SUMMARY: two independent bibliographic records agree on the
       20 mutants; neither is the paper's full text]. That is mutagenesis evidence, not structural
       inference. K55 is in T1's identity list because the same study reports K37A and K55A together as
-      the two reduced-function mutants with a proposed permeability mechanism [SUMMARY]. Per-mutant
-      phenotypes [BRIEF]: only the title and abstract were read for the brief. PDB 4PPD is PduA K26A,
-      2.40 angstrom, Salmonella enterica serovar Typhimurium LT2, deposited by McNamara, Sawaya, Bobik
-      and Yeates, released 2014 with the Sinha et al. paper [DB].
+      the two reduced-function mutants with a proposed permeability mechanism [SUMMARY: these two are
+      named at abstract level, which is the evidence for this claim and no more]. Every OTHER
+      per-mutant phenotype from this study is [BRIEF]: only the title and abstract were read for the
+      brief, so nothing below abstract level was seen. PDB 4PPD is PduA K26A, 2.40 angstrom,
+      Salmonella enterica serovar Typhimurium LT2, deposited by McNamara, Sawaya, Bobik and Yeates,
+      released 2014 with the Sinha et al. paper [DB].
     * Flux evidence, direct, S40 only [BRIEF], attributed to Chowdhury et al. 2015
       (doi:10.1073/pnas.1423672112; go to the paper to check): S40L, S40C, S40Q and S40GSG grow
       slowly on 1,2-propanediol; DDH activity about 50%, 62% and 75% of wild type for S40L, S40GSG

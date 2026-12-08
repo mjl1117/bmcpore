@@ -65,6 +65,14 @@ def select_targets(
     ``(selected, meta)``: the selected rows in residue order, and ``{selection, quantile,
     n_admitted, n_total, admitted_fraction}`` plus ``n_eligible`` and the two limits applied.
 
+    ``n_admitted`` is named for the historical absolute cut, which *admitted* positions scoring
+    above 0.20; under rank selection it is simply how many positions were selected, and
+    ``admitted_fraction`` is ``n_admitted / n_total``. ``max_admitted_fraction`` is a tombstone for
+    that bug rather than a live check: ``n_admitted <= floor((1 - quantile) * n_eligible)``, so
+    ``admitted_fraction`` cannot exceed ``1 - quantile`` and the 0.90 limit cannot fire at all for
+    ``quantile >= 0.10``. It is kept deliberately, so that lowering the quantile towards 0 cannot
+    quietly reinstate a selection that keeps nearly everything.
+
     Raises
     ------
     ValueError

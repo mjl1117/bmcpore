@@ -41,6 +41,9 @@ targets:
   # not a justification.)
   quantile: 0.55
   max_admitted_fraction: 0.90   # stage 04 raises when the admitted fraction EXCEEDS this
+# PyRosetta is NOT bundled with this repo and is NOT redistributable: no Rosetta
+# database file, weight set or .params file is committed here. Phase 2 reads this
+# block and requires your own PyRosetta licence and install. Phase 1 never reads it.
 rosetta:
   score_function: ref2015
   repack_radius: 10.0
