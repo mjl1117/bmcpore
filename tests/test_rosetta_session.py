@@ -126,23 +126,45 @@ def test_the_failure_says_pyrosetta_does_not_ship_the_script_and_names_rosetta(m
     assert "source release" in msg and "rosettacommons.org" in msg
 
 
+def _fake_install(tmp_path):
+    """A PyRosetta-shaped package with a copy of the script at every shape once searched."""
+    site = tmp_path / "site"
+    pkg = site / "pyrosetta"
+    (pkg / "scripts").mkdir(parents=True)
+    (site / "scripts").mkdir()
+    init = pkg / "__init__.py"
+    init.touch()
+    strays = [pkg / "molfile_to_params.py", pkg / "scripts" / "molfile_to_params.py",
+              site / "molfile_to_params.py", site / "scripts" / "molfile_to_params.py"]
+    for f in strays:
+        f.touch()
+    return init, strays
+
+
 def test_the_only_candidate_is_the_rosetta_tree_script(tmp_path, monkeypatch):
-    monkeypatch.setenv("ROSETTA", str(tmp_path))
+    # PyRosetta is stubbed, so this holds whether or not it is importable on this machine.
+    init, _ = _fake_install(tmp_path)
+    monkeypatch.setattr(session, "_pyrosetta_file", lambda: init)
+    monkeypatch.setenv("ROSETTA", str(tmp_path / "ros"))
     assert session._molfile_candidates() == [
-        tmp_path / "main/source/scripts/python/public/molfile_to_params.py"
+        tmp_path / "ros/main/source/scripts/python/public/molfile_to_params.py"
     ]
     monkeypatch.delenv("ROSETTA")
     assert session._molfile_candidates() == []
 
 
-def test_a_copy_inside_the_pyrosetta_package_is_not_consulted(tmp_path, monkeypatch):
-    # PyRosetta ships no such script; a stray copy beside the package must not be picked up.
-    pkg = tmp_path / "pyrosetta"
-    pkg.mkdir()
-    (pkg / "__init__.py").touch()
-    (pkg / "molfile_to_params.py").touch()
-    monkeypatch.delenv("ROSETTA", raising=False)
-    monkeypatch.setattr(session, "_pyrosetta_file", lambda: pkg / "__init__.py")
+@pytest.mark.parametrize("rosetta_set", [False, True])
+def test_a_copy_inside_or_beside_the_pyrosetta_package_is_not_consulted(
+        tmp_path, monkeypatch, rosetta_set):
+    # PyRosetta ships no such script; a stray copy in the package or beside it must not be picked
+    # up, whether or not ROSETTA is set (ROSETTA points at a tree that lacks the script).
+    init, strays = _fake_install(tmp_path)
+    assert all(f.is_file() for f in strays)
+    monkeypatch.setattr(session, "_pyrosetta_file", lambda: init)
+    if rosetta_set:
+        monkeypatch.setenv("ROSETTA", str(tmp_path / "empty_tree"))
+    else:
+        monkeypatch.delenv("ROSETTA", raising=False)
     with pytest.raises(session.RosettaUnavailable):
         session.find_molfile_to_params()
 
