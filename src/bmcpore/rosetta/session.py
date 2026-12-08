@@ -84,13 +84,14 @@ def find_molfile_to_params() -> Path:
 def init_session(protocol: ScoreProtocol) -> None:
     """Call ``pyrosetta.init`` once, seeded from ``protocol.seed``.
 
-    A repeat call with an equal protocol does nothing. A different protocol raises: PyRosetta's
-    seed cannot be changed in a live process, so silently keeping the first would mislabel results.
+    A repeat call with an equal protocol does nothing. A different protocol raises ``ValueError``
+    (a caller error, not a missing install): PyRosetta's seed cannot be changed in a live process,
+    so silently keeping the first would mislabel results.
     """
     global _initialized
     if _initialized is not None:
         if _initialized != protocol:
-            raise RosettaUnavailable(
+            raise ValueError(
                 "pyrosetta is already initialised with a different protocol; "
                 "start a new process to score with another one."
             )

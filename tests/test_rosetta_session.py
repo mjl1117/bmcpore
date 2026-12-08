@@ -12,8 +12,26 @@ from bmcpore.rosetta.protocol import ScoreProtocol
 
 from .conftest import ROOT
 
-# Modules exempt from the hardcoded-path check. Empty on purpose: widen it only with a reason.
-_PATH_ALLOWLIST: frozenset[str] = frozenset()
+_MARKERS = ("miniforge3", "/Users/", "/home/", "/opt/homebrew")
+
+# A file here may contain only the markers listed for it. config.py spells "/Users/" because it
+# REJECTS config values containing it; it is a marker being matched, not a path being used.
+_PERMITTED_MARKERS: dict[str, frozenset[str]] = {
+    "src/bmcpore/config.py": frozenset({"/Users/"}),
+}
+
+
+def _offending_markers(files, permitted):
+    """Map repo-relative path to the markers it contains that it is not permitted to."""
+    offenders = {}
+    for p in files:
+        rel = p.relative_to(ROOT).as_posix()
+        allowed = permitted.get(rel, frozenset())
+        text = p.read_text(encoding="utf-8")
+        hits = [m for m in _MARKERS if m in text and m not in allowed]
+        if hits:
+            offenders[rel] = hits
+    return offenders
 
 PROTOCOL = ScoreProtocol("ref2015", 8.0, 5, False, 0.5, 4242)
 
@@ -93,8 +111,9 @@ def test_init_calls_pyrosetta_once_with_the_protocols_seed(fake_pyrosetta):
 
 def test_init_with_a_different_protocol_is_refused_not_ignored(fake_pyrosetta):
     session.init_session(PROTOCOL)
-    with pytest.raises(session.RosettaUnavailable, match="different protocol"):
+    with pytest.raises(ValueError, match="different protocol") as e:
         session.init_session(dataclasses.replace(PROTOCOL, seed=7))
+    assert not isinstance(e.value, session.RosettaUnavailable)
     assert len(fake_pyrosetta) == 1
 
 
@@ -102,13 +121,17 @@ def test_no_module_in_the_package_hardcodes_an_environment_path():
     files = sorted((ROOT / "src" / "bmcpore").rglob("*.py"))
     assert files, "discovery found no modules; the check below would pass vacuously"
     assert ROOT / "src" / "bmcpore" / "rosetta" / "session.py" in files
-    offenders = {}
-    for p in files:
-        rel = p.relative_to(ROOT).as_posix()
-        if rel in _PATH_ALLOWLIST:
-            continue
-        text = p.read_text(encoding="utf-8")
-        hits = [s for s in ("miniforge3", "/Users/", "/home/", "/opt/homebrew") if s in text]
-        if hits:
-            offenders[rel] = hits
+    assert ROOT / "src" / "bmcpore" / "config.py" in files
+    offenders = _offending_markers(files, _PERMITTED_MARKERS)
     assert offenders == {}, f"hardcoded environment paths: {offenders}"
+
+
+def test_a_permitted_marker_does_not_exempt_the_other_markers(tmp_path, monkeypatch):
+    # The exemption is per marker: a permitted file is still reported for any other one.
+    f = tmp_path / "mod.py"
+    f.write_text('A = "/Users/"\nB = "miniforge3"\nC = "/opt/homebrew"\n')
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    permitted = {"mod.py": frozenset({"/Users/"})}
+    assert _offending_markers([f], permitted) == {"mod.py": ["miniforge3", "/opt/homebrew"]}
+    assert _offending_markers([f], {"mod.py": frozenset(_MARKERS)}) == {}
+    assert _offending_markers([f], {}) == {"mod.py": ["miniforge3", "/Users/", "/opt/homebrew"]}

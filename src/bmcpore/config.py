@@ -165,9 +165,8 @@ def _build(cls: type, data: Any, path: str) -> Any:
     return cls(**kwargs)
 
 
-# The marker config values are rejected for containing. Assembled rather than written out, so no
-# source file spells a machine path and the package-wide path test needs no exemption for this one.
-_HOME_MARKER = "/" + "Users" + "/"
+# Config values containing this are rejected: it marks a machine-specific absolute path.
+_HOME_MARKER = "/Users/"
 
 
 def _convert(tp: Any, value: Any, path: str) -> Any:
