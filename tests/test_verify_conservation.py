@@ -90,3 +90,19 @@ def test_gitignore_allows_the_committed_inputs_and_blocks_strays():
     for bad in ("inputs/stray.fasta", "inputs/pdua/deeper/stray.fasta", "src/stray.fasta",
                 "tests/stray.fasta", "scratch/stray.fasta", "out/pdua/homologs.fasta"):
         assert _ignored(bad), bad
+
+
+@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+def test_gitignore_keeps_figures_out():
+    """The "Unpublished results" block promises figures stay out; this is the mechanism behind it.
+
+    A plot saved to the repo root or to figures/ is not under out/ or results/, so it needs its own
+    patterns, and *.pdb does not cover *.pdf.
+    """
+    for bad in ("figures/panel_a.png", "panel_a.png", "panel_a.jpg", "panel_a.jpeg", "panel_a.gif",
+                "panel_a.tif", "panel_a.tiff", "panel_a.svg", "panel_a.eps", "panel_a.ps",
+                "figure_1.pdf", "src/bmcpore/plot.png", "figures/nested/deep.svg"):
+        assert _ignored(bad), bad
+    # the curated fixtures and example expectations stay admitted
+    for ok in ("examples/expected/panel.png", "tests/fixtures/panel.png"):
+        assert not _ignored(ok), ok

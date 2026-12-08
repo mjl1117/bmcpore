@@ -85,6 +85,21 @@ candidates.csv
 *.xlsx
 *.prism
 
+# Figures, in every form a plot is saved as. A plot written to the repo root or
+# to figures/ is not under out/ or results/, so it needs its own patterns; note
+# that *.pdb above does NOT cover *.pdf.
+figures/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.tif
+*.tiff
+*.svg
+*.eps
+*.ps
+*.pdf
+
 # ─── Workflow engines ────────────────────────────────────────────────────────
 .snakemake/
 .nextflow/
