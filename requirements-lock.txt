@@ -2,6 +2,10 @@
 # The test suite itself was run in conda env membrane-image, Python 3.11.15, NOT in
 # pyrosetta_env (which lacks pytest); package versions there were not checked against
 # these pins. muscle 5.3 and clustalo 1.2.4 are external binaries (see env/base.yml).
+# This file is a RECORD of the environment the analysis ran in, not the install contract:
+# that is pyproject.toml, which lists only what the code imports. scikit-learn, matplotlib
+# and seaborn are pinned here because they were installed, and nowhere in pyproject.toml
+# because nothing imports them.
 biopython==1.86
 pandas==3.0.1
 numpy==2.4.3

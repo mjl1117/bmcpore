@@ -1,3 +1,7 @@
+# A RECORD of the conda environment the analysis ran in, not the install contract: that is
+# pyproject.toml, which lists only what the code imports. scikit-learn, matplotlib and
+# seaborn appear here because they were installed, and nowhere in pyproject.toml because
+# nothing imports them. muscle and clustalo are external binaries the pipeline shells out to.
 name: bmcpore
 channels:
   - conda-forge
