@@ -1,0 +1,405 @@
+# Rosetta and predictor stages — design
+
+**Status:** approved by the author 2026-12-08. Ready for an implementation plan.
+**Date:** 2026-12-08
+**Scope:** stages 06–11 of the `bmcpore` pipeline — structure preparation,
+ligand parameterisation, saturation ddG, saturation ligand docking, a
+transfer-learned MPNN predictor, and epistasis.
+
+---
+
+## 1. Goal and the scientific claim
+
+The scientific contribution is **stage 09**: saturation mutagenesis combined
+with constrained pore docking, testing whether ligand binding at the central
+BMC-H pore depends on the primary sequence at the pore *and upstream of it*.
+Everything else exists to make that claim measurable — stage 08 produces the
+relaxed mutant structures stage 09 docks into and the stability term the
+result must be read against, and stage 10 learns a cheap surrogate from
+stage 08's labels.
+
+The engineering goal is to make this general: config-driven tools for
+symmetric multi-chain assemblies rather than scripts bound to one structure
+on one machine. No stage hardcodes a PDB id, chain set, residue position,
+filesystem path, or environment name.
+
+## 2. Non-goals
+
+* Reproducing the author's existing ddG tables. Explicitly dropped — see §4.
+* Binder design (RFdiffusion or otherwise). Out of scope by the project brief.
+* Shipping any scored output, prediction set, figure, structure, or weight
+  file. The repository ships code and configs.
+
+## 3. What exists today
+
+Surveyed from `~/Desktop/Pdu_PyRosetta`.
+
+### 3.1 The docking work is nine parallel pipelines
+
+The existing campaign covers three proteins (PduA, PduJ, EutM) × two sites
+(K37, S40 in PduA numbering) × three ligands (12PD, propanal, propanoate) ×
+100 trajectories, spread across separate notebooks and output directories:
+`PduA_docking_mutants`, `PduA_propionaldehyde_docking`,
+`PduA_propionate_docking`, and the PduJ and EutM equivalents, plus
+`Propanediol_Docking.ipynb`, `Propionaldehyde_Docking.ipynb`,
+`Propionate_Docking.ipynb`.
+
+These are near-duplicates differing in a ligand and a path. The strongest
+single argument for this design is that they collapse into one stage with a
+ligand loop and a regime config. `PduA_Mutant_Docking.ipynb` additionally
+builds its docking script by string-templating Python source and shelling out
+per mutant; the port replaces that with a function.
+
+Protocol parameters, read from the notebook and carried over verbatim as
+config defaults:
+
+| Parameter | Value |
+|---|---|
+| `PORE_RESIDUE_RANGE` | (38, 42) — note: *not* the same as `pore_positions: [37, 40]` |
+| `TRANSLATION_RANGE` / `ROTATION_RANGE` | 2.0 Å / 45° |
+| `CONSTRAINT_DISTANCE` / `STDEV` / `WEIGHT` | 5.0 Å / 1.0 / 10.0 |
+| `MC_KT` | 1.0 |
+| `N_TRAJECTORIES` | 100 |
+| Flexibility | pore sidechains + binding site |
+| Interface energy | `InterfaceAnalyzerMover` |
+
+The pore *constraint anchor* (residues 38–42) and the pore *scanned
+positions* (37, 40) are different sets and get different config keys.
+Conflating them would silently change the restraint geometry when a new
+regime sets different pore positions.
+
+Readouts already implemented and worth preserving: `get_min_distance_to_pore`,
+`get_ligand_rmsd`, `get_pore_rmsd`, `count_protein_contacts`,
+`identify_binding_site_residues`, and `compute_solvation_dg(pore_diameter,
+lining_aa)` — an analytical solvation estimate independent of Rosetta, which
+makes it a genuine cross-check rather than a restatement.
+
+### 3.2 The ddG baseline was corrected twice, and the real defect is untouched
+
+Three successive WT baselines appear in the project:
+
+| Vintage | WT baseline | Evidence |
+|---|---|---|
+| Original notebook | −651.6 REU, raw crystal energy | `fix_wt_baseline.py` header |
+| First correction | −1320.5 REU, single globally relaxed WT | `dG_wt_REU` has exactly one distinct value across all 1673 rows |
+| Second correction | 88 per-position local baselines, median −1198.4 REU | `dG_WT_local_REU` has 88 distinct values |
+
+`PduA_SSM_ddg_rigorous.csv` and `PduA_SSM_ddg_local_relax.csv` are
+numerically identical on `ddG_rigorous_REU` (zero differing rows); the latter
+is a trimmed projection. The per-position baseline did what it claimed.
+
+It is still not usable. Distribution of `ddG_rigorous_REU` over 1673 mutants
+at 88 positions (residues 4–92):
+
+| min | p05 | p25 | median | p75 | p95 | max |
+|---|---|---|---|---|---|---|
+| −26.2 | −5.7 | +10.4 | +33.8 | +135.4 | +1177.8 | +5594.3 |
+
+76% of rows exceed +10 REU and 29% exceed +100 REU. Dividing by six for the
+simultaneous-chain mutation leaves a median of +5.6 REU and the same tail.
+Values in the hundreds-to-thousands of REU are `fa_rep` from sidechains never
+successfully placed, not folding free energy: chi-only FastRelax with a frozen
+backbone inside a 10 Å shell cannot resolve a bulky substitution at a packed
+hexamer interface.
+
+Two provenance notes, recorded because they bear on how much the surrounding
+commentary should be trusted:
+
+* `fix_wt_baseline.py` states the raw-crystal baseline made "nearly all
+  mutations appear stabilizing". In the stored `_old` table, 0% are
+  stabilizing and the mean is +329 REU. Description and data disagree.
+* The two baseline corrections differ by ~670 REU; the clash tail spans
+  ~5600 REU. A baseline shift moves every value together and is invisible to
+  a rank correlation, while the clash tail reorders mutants *within* a
+  position. The correction that received attention is an order of magnitude
+  smaller than the defect that did not.
+
+This matters for stage 09 directly: docking a ligand into a pore whose
+sidechains were never resolved measures the clash, not the binding.
+
+### 3.3 The MPNN predictor is trained on those labels
+
+`BMC_ThermoMPNN.py` fine-tunes an MLP head on `PduA_SSM_ddg_rigorous.csv`,
+with ProteinMPNN frozen and embeddings averaged over the six symmetric
+copies. The 88-position scan exists to supply these labels — that is its
+purpose, not a scientific endpoint.
+
+Its labels are therefore the clash-dominated values above. Per-position
+z-scoring, which the docstring describes, removes baseline offsets but not
+the clash tail — it rescales exactly the reordering that is wrong.
+
+Consequence: the predictor stage consumes the ddG stage's output rather than
+a committed CSV, and runs after it.
+
+### 3.4 Licensing hazards in the working directory
+
+| File | Why it cannot ship |
+|---|---|
+| `12PD.params`, `PRA.params`, `PRP.params` | Format and atom typing derive from the Rosetta database |
+| `molfile_to_params.py` | A Rosetta tool script |
+| `*_fixed.pdb`, AlphaFold models | Structures and large binaries (brief constraint 5) |
+| `thermoMPNN_default.pt`, `vanilla_model_weights/` | Model weights (brief constraint 5) |
+
+All are regenerable or fetchable; `.gitignore` already covers `*.pdb`,
+`*.params`, `*.pt`, `*.pth`. ThermoMPNN is MIT (Kuhlman-Lab, 2023) and
+`BMC_ThermoMPNN.py` imports it via `sys.path` rather than vendoring, so there
+is no redistribution problem — only an attribution obligation.
+
+### 3.5 Machine-specific values to lift into config
+
+| Location | Value |
+|---|---|
+| `BMC_ThermoMPNN.py:55` | An absolute path to a ThermoMPNN checkout, `Path("<home>/Desktop/ThermoMPNN")` |
+| `ligand_tools.py:23` | `~/miniforge3/envs/pyrosetta_env/.../pyrosetta/database` |
+| `ligand_tools.py:16` | `molfile_to_params.py` resolved next to the script |
+| `per_position_wt_baselines.py:58`, `run_ssm_pduj.py:25` | `CHAINS = ['A'..'F']` |
+| `*:WT_PDB` | `"PduA_mutants/WT_3NGK.pdb"` |
+
+Device selection in `BMC_ThermoMPNN.py:80` already follows MPS → CUDA → CPU
+and carries over unchanged.
+
+## 4. Central decision: one scoring function
+
+Both prior corrections tried to make the WT baseline comparable to the
+mutant. The structural fix is to make them *the same computation*:
+
+```python
+def score_variant(
+    pose, position, target_aa, chains, protocol,
+) -> VariantScore
+```
+
+Every score — baseline and mutant alike — comes from this function. The WT
+baseline at position *i* is `score_variant(pose, i, wt_aa_at(i), ...)`; the
+mutant is the same call with a different `target_aa`. ddG is the difference.
+
+There is then no second code path that could use a different radius,
+relaxation, chain set, or a globally rather than locally relaxed pose. The
+bug class becomes structurally impossible rather than something to remember,
+and it is directly testable (§7).
+
+**The protocol converges, with no fallback.** Replication of the existing
+tables is dropped, so no `as_published` branch exists:
+
+1. **N independent packer trials** per variant from different RNG seeds,
+   reporting the minimum total score.
+2. **Sidechain minimisation after packing**, and backbone minimisation within
+   the shell when `rosetta.backbone_minimization` is set.
+3. **Per-row diagnostics**: trial spread, the `fa_rep` contribution, and a
+   boolean `clash_dominated` read from the `fa_rep` term it claims to inspect.
+
+Rows are never dropped; `clash_dominated` travels downstream the way
+`fallback_used` and `low_n` already do in stages 01–03, and **gates stage 09**
+— a mutant whose structure never resolved is not a docking target.
+
+**Symmetry.** All equivalent chains are mutated simultaneously, carried from
+`run_ssm_pduj.py`, as a config value rather than an assumption. Reported ddG
+is for the assembly, with a per-chain value alongside it.
+
+## 5. Stage set
+
+| Stage | Produces | Notes |
+|---|---|---|
+| `06_prepare_structure` | cleaned, back-mutated assembly | Fetches `structure.pdb_id`; applies `back_mutations` (PduJ's 5D6V is the K25A crystal, reverts to K); asserts `n_chains` |
+| `07_ligand_params` | `.params` per ligand | PubChem SDF by CID → OpenBabel → the **user's own** `molfile_to_params.py`, located in their Rosetta install. Actionable failure if absent; never shipped |
+| `08_ddg_scan` | per-variant ddG, diagnostics, **relaxed mutant poses** | Dual scope (§5.1). Poses are cached, gitignored, and consumed by stage 09 |
+| `09_dock_ligands` | per-variant, per-ligand interface ΔG + geometry | **The centrepiece** (§5.2) |
+| `10_mpnn_ddg` | predicted ddG | Optional; needs the user's own ThermoMPNN checkout and weights. Trains on stage 08's full-scope output |
+| `11_epistasis` | pairwise interaction terms | Additivity residuals over both stage 08 ddG and stage 09 interface ΔG |
+
+Each follows the existing stage contract unchanged: `run(cfg, io)`, manifest
+written last as the commit marker, inputs *and* outputs hashed, fresh output
+a no-op, `--dry-run` answering without launching a subprocess.
+
+### 5.1 Stage 08 has two consumers and therefore two scopes
+
+* `scope: all` — every resolvable position (88 in PduA). Exists to supply
+  stage 10's training labels.
+* `scope: selected` — the positions stage 04 selects (42 in PduA). The
+  stability term for the epistasis and docking analysis.
+
+These are different artifacts, not a default to choose between: outputs are
+keyed by scope (`ddg_scan_<scope>.csv`), and `scope` enters the manifest
+params so currency is tracked per scope. Resumability is a hard requirement
+— a scan that dies at position 60 of 88 must not restart from scratch.
+
+### 5.2 Stage 09, and the compute problem
+
+The hypothesis is about sequence at *and upstream of* the pore, so the
+position set is not restricted to `pore_positions`. The 42 stage-04-selected
+positions are the natural candidate set. That is a large extension of what
+has been run:
+
+| | positions | variants | ligands | trajectories | total |
+|---|---|---|---|---|---|
+| Existing | 2 | 20 | 3 | 100 | 12,000 |
+| 42-position extension | 42 | 20 | 3 | 100 | **252,000** |
+
+21× per regime, and docking needs trajectories more than ddG scoring does,
+so trading them away is the costly direction. Three ways to spend the budget
+are set out in §9; this is the one genuinely open question in the design.
+
+**Readouts.** Per variant and ligand: interface ΔG from
+`InterfaceAnalyzerMover`, scored with the plain score function (recorded
+project decision), plus minimum distance to pore, ligand RMSD across
+trajectories as a convergence measure, pore RMSD, and contact count. Harmonic
+AtomPair pore constraints are applied during docking and removed before
+scoring, so the restraint does not enter the reported energy.
+
+**Selectivity is the actual claim.** A mutant that binds all three ligands
+more tightly has not changed pore selectivity. So the stage emits per-ligand
+ΔG *and* the pairwise contrasts (12PD − propanal, 12PD − propanoate), which
+is what a permeability-change hypothesis predicts.
+
+**Pore geometry.** To test the "upstream" part of the hypothesis the analysis
+needs each position's distance to the pore axis, which is not the
+neighbour-count burial stage 03 already computes. Stage 09 emits it so the
+effect can be tested against distance rather than against a pore/non-pore
+dichotomy.
+
+## 6. Config additions
+
+```yaml
+symmetry:
+  equivalent_chains: [A, B, C, D, E, F]   # mutated simultaneously
+rosetta:
+  score_function: ref2015
+  repack_radius: 10.0
+  n_trials: 20
+  backbone_minimization: true
+  clash_fa_rep_fraction: 0.5
+  seed: 2026
+docking:
+  pore_constraint_residues: [38, 42]   # restraint anchor; NOT pore_positions
+  constraint_distance: 5.0
+  constraint_stdev: 1.0
+  constraint_weight: 10.0
+  translation_range: 2.0
+  rotation_range: 45.0
+  mc_kt: 1.0
+  n_trajectories: 100
+mpnn:
+  repo_path: null      # else $THERMOMPNN_DIR; stage skips if unset
+  weights: null
+```
+
+No config path points inside a Rosetta install; the database is derived from
+`pyrosetta.__file__` at runtime.
+
+## 7. Validation strategy
+
+Per the author's standing rule, tests establish that the biology is right —
+not that outputs match a notebook. Each fails if the behaviour it names is
+deleted.
+
+1. **Null mutation.** A WT→WT variant gives ddG = 0 within trial spread.
+   Mutating a residue to itself cannot change free energy.
+2. **Baseline identity.** The per-position baseline is produced by the same
+   function as the mutant, verified by asserting the call is made with the
+   wild-type amino acid and the identical protocol object — not by comparing
+   two numbers that happen to agree.
+3. **Convergence.** Trial spread at N=20 is smaller than at N=1.
+4. **Clash flag fires.** A buried small residue mutated to tryptophan with
+   one trial and minimisation disabled sets `clash_dominated`; the full
+   protocol sets it less often.
+5. **Symmetry consistency.** At a solvent-exposed position with no
+   inter-chain contact, assembly ddG ≈ N× the per-chain ddG.
+6. **Constraints do not leak into the score.** Interface ΔG for a given pose
+   is identical with and without the constraint set attached, proving the
+   restraint was removed before scoring. This is the docking analogue of the
+   baseline bug: a restraint left in the score function would make every
+   constrained mutant look better.
+7. **Docking convergence.** Ligand RMSD across trajectories decreases with
+   trajectory count; a run with `n_trajectories: 1` reports no convergence
+   measure rather than a fake one.
+8. **Determinism.** Same seed, same result, bit for bit.
+9. **Resumability.** An interrupted scan restarted produces the same table as
+   an uninterrupted run.
+
+Deliberately **not** asserted: any ddG or ΔG rank, any pore/non-pore
+comparison, any correlation with experiment, any agreement with the existing
+CSVs, or that binding varies with distance from the pore. That last one is
+the hypothesis under test — a test asserting it would make the pipeline
+incapable of returning a negative result.
+
+Stages 07, 09 and 10 need PyRosetta, network access, or external weights.
+They use the existing `network` / `slow` markers so the default test run
+stays hermetic, and PyRosetta-dependent paths are tested through seams rather
+than by requiring a licensed install.
+
+## 8. Licensing restatement
+
+PyRosetta is licensed and not redistributable. No Rosetta database file,
+weight set, params file, or tool script is committed. The README states that
+users need their own licence — free for academic and non-commercial use from
+the Rosetta Commons — and links to it. Stage 07 generates params from public
+PubChem records using the user's own Rosetta tooling; stage 10 requires the
+user's own ThermoMPNN checkout and credits it as MIT (Kuhlman-Lab, 2023).
+
+## 9. Stage 09 compute budget — decided: tiered (A)
+
+The repository needs correct, runnable code; the author does not have to run
+the full campaign for the repo to be complete. This sets the pipeline's
+documented defaults, not an obligation to spend trajectories.
+
+**Decision: tiered.** Full depth and all ligands at the pore positions, a
+cheaper screen across the remaining selected positions, with promotion.
+
+```yaml
+docking:
+  tiers:
+    primary:                     # the sharpest form of the claim
+      positions: pore            # from pore_positions
+      ligands: all
+      n_trajectories: 100
+    screen:                      # the "upstream" extension
+      positions: selected_minus_pore
+      ligands: [12PD]
+      n_trajectories: 25
+    promote:
+      enabled: true
+```
+
+Approximate cost: ~12,000 trajectories primary + ~19,000 screen ≈ 31,000,
+against 252,000 for a uniform full-depth run.
+
+**Promotion criterion.** A screened position is promoted to full treatment
+when its best variant's interface ΔG differs from wild type by more than the
+screen's own convergence spread at that position. Promotion is therefore
+gated on exceeding measurement error rather than on a chosen effect size:
+there is no threshold constant to defend, and a position with noisy docking
+cannot be promoted on noise alone. The spread comes from the per-trajectory
+ΔG distribution the screen already records, so no extra computation is
+needed, and the criterion is testable — a synthetic position whose variants
+all sit inside the spread must not be promoted.
+
+Rejected alternatives: a uniform 25-trajectory run over all 42 positions
+(weakens convergence at the two positions where the claim is strongest), and
+a single-ligand full-depth run (defers the selectivity contrast that §5.2
+argues is the actual claim).
+
+## 10. Risks
+
+* **Stage 09 runtime** dominates everything. Resumability and `--dry-run`
+  runtime estimation are not niceties here.
+* **The clash tail may not fully close.** A frozen-backbone assembly has
+  limited room regardless of trial count. Diagnostics are the hedge: the
+  stage reports what it could not resolve rather than hiding it. Stage 09
+  skipping clash-dominated mutants means a position can be partly unscored,
+  which the output must represent as absent rather than as zero.
+* **Stage 10 may show the predictor was learning artefacts.** If the MLP head
+  trained on clash-dominated labels performed well by rank correlation, that
+  result does not transfer to clean labels. A finding to report, not a defect.
+* **The hypothesis may not survive.** Upstream positions may show no
+  distance-dependent effect. The design must let that result through, which
+  is why §7 refuses to test for it.
+
+## 11. Remaining author decisions
+
+1. Does EutM become a third regime config? Deferred out of this phase by
+   default. The author has EutM docking work and a recorded decision about
+   its pore constraints, so a third regime would be real evidence the config
+   abstraction generalises beyond two near-identical paralogs — but it is
+   additional scope, not a prerequisite.
+2. Repository licence: `pyproject.toml` declares MIT; the institutional IP
+   position is still unresolved. Does not block implementation.

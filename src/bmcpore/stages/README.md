@@ -1,0 +1,19 @@
+# src/bmcpore/stages/
+
+One module per pipeline stage, named for its position in the order, plus the registry the CLI
+reads.
+
+The stage contract lives in `__init__.py` and that docstring is the authority: what `run()`
+receives, what `--force` and `--dry-run` mean, when a stage may skip, and the invariant that
+`StageResult.outputs` only ever names files that exist. Adding a stage is one import and one
+registry entry.
+
+| File | Holds |
+|---|---|
+| `__init__.py` | The `STAGES` registry and the stage contract |
+| `common.py` | `StageIO`, atomic CSV and JSON writes, manifest path helpers |
+| `s01_fetch_homologs.py` | UniProt reference plus UniRef50 cluster members |
+| `s02_align.py` | Alignment, with the pairwise fallback refused unless opted in |
+| `s03_conservation.py` | The per-position conservation table |
+| `s04_select_targets.py` | Rank-based selection of the positions to scan |
+| `s05_coevolution.py` | The MI-APC matrix and the top coevolving pairs |

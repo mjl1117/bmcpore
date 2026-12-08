@@ -1,0 +1,19 @@
+# src/bmcpore/
+
+The package. Modules are split by responsibility; the pipeline stages that compose them are in
+`stages/`.
+
+| Path | Holds |
+|---|---|
+| `__init__.py` | Package version and public re-exports |
+| `cli.py` | The `bmcpore` command: builds a `StageIO` and calls a stage's `run()` |
+| `config.py` | The regime config schema and `load_config()`. Every YAML key is typed here |
+| `fasta.py` | FASTA reading and writing, and locating the reference by header field |
+| `uniprot.py` | UniProt and UniRef queries |
+| `align.py` | Aligner discovery, invocation and version capture |
+| `conservation.py` | Shannon entropy, mutability, conservation and relative entropy |
+| `targets.py` | Rank-based target selection and its vacuity guard |
+| `coevolution.py` | Mutual information with the average-product correction |
+| `validation.py` | Published residue claims and the evidence tag for each |
+| `io/` | Idempotence and resume helpers |
+| `stages/` | One module per pipeline stage, plus the registry |

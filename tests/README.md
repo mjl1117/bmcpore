@@ -1,0 +1,36 @@
+# tests/
+
+Offline by default. Seven tests are deselected: six marked `network` and one marked `slow`.
+`docs/testing.md` has the counts, how to run them, and how to run the suite when pytest and
+Biopython live in different conda environments.
+
+Two kinds of test live here and the difference is load-bearing. A **validation** test asserts
+something true independently of the project's hypothesis. A **regression** test asserts the code
+still does what it did. Both are legitimate, but calling a reproducibility pin "validation" makes
+it look like evidence for the hypothesis it was never testing.
+
+| File | Covers |
+|---|---|
+| `__init__.py` | Makes the suite a package so `conftest` is importable |
+| `conftest.py` | Shared fixtures and `ROOT` |
+| `test_config.py` | The config schema, its typing, and rejection of malformed YAML |
+| `test_fasta.py` | FASTA round trips and reference location |
+| `test_uniprot.py` | UniProt and UniRef query handling |
+| `test_align.py` | Aligner discovery, invocation, and fallback refusal |
+| `test_conservation.py` | Entropy, mutability, and the `H + KL = log2(20)` identity |
+| `test_targets.py` | Selection ranking and eligibility guards |
+| `test_vacuous_filter.py` | Both branches of `VacuousFilterError` |
+| `test_coevolution.py` | Mutual information and the average-product correction |
+| `test_manifest.py` | Input and output hashing, staleness, and missing-key behaviour |
+| `test_checkpoint.py` | Resume, partial-tail recovery, and malformed-file errors |
+| `test_stages.py` | The stage contract, `--force`, and `--dry-run` |
+| `test_stages_03_04.py` | Stages 03 and 04 end to end |
+| `test_cli.py` | Command parsing and exit codes |
+| `test_biology.py` | Published residue claims, and it names what it refuses to assert |
+| `test_committed_inputs.py` | Reproducibility pins on the committed alignments |
+| `test_worked_example.py` | Runs the example as a subprocess and diffs the locked output |
+| `test_validation_scripts.py` | The scripts in `scripts/` |
+| `test_verify_conservation.py` | The independent conservation re-derivation |
+| `test_docs_testing.py` | That `docs/testing.md` still describes the real suite |
+| `test_directory_docs.py` | That every directory has a README naming the files actually in it |
+| `fixtures/` | Small hand-written inputs |
