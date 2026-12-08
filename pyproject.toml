@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "bmcpore"
 version = "0.1.0"
 description = "Pore-residue engineering pipeline for bacterial microcompartment shell proteins"
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
