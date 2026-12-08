@@ -25,7 +25,7 @@ def _collected(marker: str) -> list[str]:
 
 @pytest.fixture(scope="module")
 def collected():
-    return {"network": _collected("network"), "slow": _collected("slow")}
+    return {m: _collected(m) for m in ("network", "slow", "rosetta")}
 
 
 def _per_file(ids):
@@ -33,10 +33,12 @@ def _per_file(ids):
 
 
 def test_the_deselected_counts_in_the_doc_match_what_pytest_collects(collected):
-    network, slow = len(collected["network"]), len(collected["slow"])
-    assert (network, slow) == (6, 1)
-    assert "Seven tests are deselected" in DOC and network + slow == 7
+    network, slow, rosetta = (len(collected[m]) for m in ("network", "slow", "rosetta"))
+    assert (network, slow, rosetta) == (6, 1, 13)
+    assert "Twenty tests are deselected" in DOC and network + slow + rosetta == 20
     assert f"| `network` | {network} |" in DOC and f"| `slow` | {slow} |" in DOC
+    assert f"| `rosetta` | {rosetta} |" in DOC
+    assert f"`N passed, {network + slow + rosetta} deselected`" in DOC
 
 
 def test_the_per_file_split_in_the_doc_matches_collection(collected):
@@ -45,9 +47,11 @@ def test_the_per_file_split_in_the_doc_matches_collection(collected):
     assert "five in `tests/test_uniprot.py` and one in `tests/test_stages.py`" in DOC
     assert list(_per_file(collected["slow"])) == ["test_committed_inputs.py"]
     assert "`tests/test_committed_inputs.py`" in DOC
+    assert _per_file(collected["rosetta"]) == {"test_rosetta_variants.py": 13}
+    assert "thirteen in `tests/test_rosetta_variants.py`" in DOC
 
 
-def test_the_default_run_really_deselects_exactly_those_seven(collected):
+def test_the_default_run_really_deselects_exactly_the_marked_tests(collected):
     r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-p", "no:cacheprovider"],
                        capture_output=True, text=True, cwd=ROOT)
     m = re.search(r"(\d+)/(\d+) tests collected \((\d+) deselected\)", r.stdout)
@@ -58,9 +62,9 @@ def test_the_default_run_really_deselects_exactly_those_seven(collected):
 
 def test_the_doc_gives_the_commands_and_the_markers_match_pyproject():
     toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "-m 'not network and not slow'" in toml
+    assert "-m 'not network and not slow and not rosetta'" in toml
     declared = set(re.findall(r'^\s+"(\w+):', toml.split("markers = [", 1)[1].split("]", 1)[0], flags=re.M))
-    assert declared == {"network", "slow"}
+    assert declared == {"network", "slow", "rosetta"}
     for marker in declared:
         assert f"pytest -m {marker}" in DOC
 

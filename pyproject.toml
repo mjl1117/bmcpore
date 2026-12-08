@@ -32,9 +32,10 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.pytest.ini_options]
-addopts = "-q -m 'not network and not slow'"
+addopts = "-q -m 'not network and not slow and not rosetta'"
 testpaths = ["tests"]
 markers = [
     "network: hits a remote API (deselected by default)",
     "slow: runs a real multi-minute computation (deselected by default; run with -m slow)",
+    "rosetta: needs the user's own PyRosetta install (deselected by default; run with -m rosetta)",
 ]

@@ -1,6 +1,7 @@
 # tests/
 
-Offline by default. Seven tests are deselected: six marked `network` and one marked `slow`.
+Offline by default. Twenty tests are deselected: six marked `network`, one marked `slow`, and
+thirteen marked `rosetta`, which need the user's own PyRosetta licence and install.
 `docs/testing.md` has the counts, how to run them, and how to run the suite when pytest and
 Biopython live in different conda environments.
 
@@ -35,4 +36,5 @@ it look like evidence for the hypothesis it was never testing.
 | `test_directory_docs.py` | That every directory has a README naming the files actually in it |
 | `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
 | `test_rosetta_session.py` | PyRosetta install discovery and one-time init, against a faked install; plus the package-wide no-hardcoded-path check |
+| `test_rosetta_variants.py` | One scoring function for baseline and mutant: ddG's sign convention and NaN rule, the seed derivation, and — marked `rosetta` — the real packing protocol against an assembly built in memory |
 | `fixtures/` | Small hand-written inputs |

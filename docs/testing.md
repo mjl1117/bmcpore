@@ -55,20 +55,23 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 
 ## What the default run deselects
 
-`pyproject.toml` sets `addopts = "-q -m 'not network and not slow'"`. Seven tests are deselected:
+`pyproject.toml` sets the default `addopts` to
+`-q -m 'not network and not slow and not rosetta'`. Twenty tests are deselected:
 
 | marker | count | what | why it is not in the default run |
 |---|---|---|---|
 | `network` | 6 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef | they need the internet and a UniRef release that still returns what the test expects. A default run must work offline. |
 | `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
+| `rosetta` | 13 | thirteen in `tests/test_rosetta_variants.py` that run a real packing protocol | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
 
-The count at the end of a default run reads `N passed, 7 deselected`.
+The count at the end of a default run reads `N passed, 20 deselected`.
 
 Run them explicitly (a later `-m` overrides the default):
 
 ```
 pytest -m slow          # needs muscle 5 on PATH; about four minutes
 pytest -m network       # needs the internet
+pytest -m rosetta       # needs your own PyRosetta install; about fifteen seconds
 ```
 
 The byte-for-byte comparison holds only for the MUSCLE build recorded in
@@ -82,7 +85,12 @@ environment fact, not a regression, and nothing in the offline suite stands in f
 
 ## What a green default run looks like
 
-The last line reads `N passed, 7 deselected` (no skips when `muscle` and `clustalo` are on `PATH`).
-`N` grows with the suite; the deselected count is the stable part, and
-`tests/test_docs_testing.py` checks it against what pytest actually collects. As a dated snapshot:
-commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave `6 passed`.
+The last line reads `N passed, 20 deselected` (no skips when `muscle` and `clustalo` are on
+`PATH`). `N` grows with the suite; the deselected count is the stable part, and
+`tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
+commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave
+`6 passed`. A second snapshot the same day, once the `rosetta` marker existed, gave
+`681 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`.
+
+The `rosetta` tests need no network and no committed structure: the assembly they score is built in
+memory from the PduA sequence, because no PDB file is committed here.
