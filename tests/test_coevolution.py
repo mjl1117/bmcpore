@@ -594,16 +594,19 @@ def test_s05_a_finite_apc_value_edited_after_the_fact_makes_the_stage_rerun(tmp_
     """Ruling 53 end to end: 0.2 -> 0.9 changes no count, so only the output hash can catch it."""
     write_align(tmp_path)
     s05.run(make_cfg(), StageIO(tmp_path))
-    before = side(tmp_path)
+    recorded = side(tmp_path)
     m = pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num")
     assert np.isfinite(m.loc[1, "2"])  # a finite cell edited to another finite value
     m.loc[1, "2"] = 0.9
     m.to_csv(tmp_path / "mi_apc.csv")
+    # On the EDITED directory, every quantity the older sidecar cross-check recomputes still agrees
+    # with the sidecar -- they are all counts, and a finite-to-finite edit changes none of them. So
+    # that check was blind to this edit and only the output hash can catch it. Measured before the
+    # rerun, because the rerun overwrites the edited file.
+    measured = s05._measured(tmp_path)
+    assert all(recorded[k] == v for k, v in measured.items()), measured
     res = s05.run(make_cfg(), StageIO(tmp_path))
     assert res.skipped is False
-    # every recomputed count is unchanged, so the sidecar cross-check could not have seen this
-    assert {k: before[k] for k in ("n_nan_pairs", "n_top_pairs", "min_top_n_shared")} == \
-           {k: side(tmp_path)[k] for k in ("n_nan_pairs", "n_top_pairs", "min_top_n_shared")}
     assert pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num").loc[1, "2"] != 0.9
 
 
