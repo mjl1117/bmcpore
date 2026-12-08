@@ -2,7 +2,8 @@
 
 PyRosetta is licensed and is never vendored here, so nothing in this module assumes where it lives:
 the database is found relative to the imported ``pyrosetta`` package, and ``molfile_to_params.py``
-(a Rosetta script, also not redistributable) is looked for under ``$ROSETTA`` and the install tree.
+(a Rosetta script that PyRosetta does not ship, and that is not redistributable) is looked for only
+under ``$ROSETTA``, the root of the user's Rosetta source release.
 
 Importable with no PyRosetta: it is imported lazily, inside ``_import_pyrosetta``.
 """
