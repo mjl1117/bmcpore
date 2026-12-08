@@ -77,13 +77,22 @@ def _contact_reason(cfg: RegimeConfig) -> str:
             "reference numbering is unvalidated, so distances computed now could be silently misassigned")
 
 
-def _warn_degraded(fallback: bool, n_low_cols: int, n_low_pairs: int, n_pairs: int, n_res: int) -> None:
-    """A property of the recorded state, so it fires on a no-op and a dry run as well as a recompute."""
+def _warn_degraded(fallback: bool, n_low_cols: int | None, n_low_pairs: int, n_pairs: int, n_res: int) -> None:
+    """A property of the recorded state, so it fires on a no-op and a dry run as well as a recompute.
+
+    ``n_low_cols=None`` means the depth state is unknown (a dry run with no current table to read it
+    from): the warning says so rather than staying silent, which would read as "clean".
+    """
     if fallback:
         log.warning(
             "stage %s: coevolution rests on the pairwise FALLBACK alignment (fallback_used=True), which "
             "is not a true MSA; mutual information from it is not trustworthy.", STAGE)
-    if n_low_cols:
+    if n_low_cols is None:
+        log.warning(
+            "stage %s: the low_n state (columns with fewer than conservation.min_sequences standard "
+            "residues) was NOT computed in this dry run, so no low_n statement can be made; its absence "
+            "here does not mean the alignment is deep enough.", STAGE)
+    elif n_low_cols:
         log.warning(
             "stage %s: %d of %d columns hold fewer than conservation.min_sequences standard residues, so "
             "%d of %d pairs are low_n; plug-in MI is biased upward for thin pairs.",
@@ -210,10 +219,11 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
             _warn_degraded(side["fallback_used"], side["n_low_n_columns"], side["n_low_n_pairs"], comb(n, 2), n)
             return StageResult(STAGE, outputs, skipped=True, meta={**side, "dry_run": io.dry_run, "would_run": False})
     if io.dry_run:
-        _warn_degraded(meta["fallback_used"], 0, 0, 0, 0)
+        _warn_degraded(meta["fallback_used"], None, 0, 0, 0)
         return StageResult(STAGE, [], skipped=False,
                            meta={"dry_run": True, "would_run": True, "rerun_reason": reason,
                                  "aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
+                                 "low_n": "unknown (not computed in a dry run)",
                                  "would_write": [str(p) for p in outputs]})
 
     records = read_fasta(aln)

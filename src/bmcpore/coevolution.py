@@ -31,25 +31,49 @@ Conventions (they differ from the old script on purpose):
 
 What moved the K37-S40 number (measured; this is the record, do not re-attribute it)
 -------------------------------------------------------------------------------------
-The value that earlier weighted the epistasis model came from the notebook-era script, which differs
-from this module in *two* ways at once: the alignment (the pairwise pseudo-MSA) and the estimator
-(21-letter alphabet with the gap as a state, 0.5 pseudocount, columns over 50% gaps dropped). A 2x2
-over the two committed alignments separates them. K37-S40 MI-APC, reference columns only::
+The value that earlier weighted the epistasis model came from the notebook-era script
+(``coevolution_analysis.py``), which differs from this module in *two* ways at once: the alignment
+(the pairwise pseudo-MSA) and the estimator (21-letter alphabet with the gap as a state, 0.5
+pseudocount, columns over 50% gaps dropped). A 2x2 over the two committed alignments separates them.
+K37-S40 MI-APC, computed over the 94 reference columns of each alignment (the pseudo-MSA has 124
+columns in all, MUSCLE 226; both have the same 94 reference columns)::
 
-                          pseudo-MSA (124 cols)   MUSCLE 5.3 (226 cols)
-    old estimator                0.1906                  0.3474
-    this module (plug-in)        0.2505                  0.2455
+                          pseudo-MSA    MUSCLE 5.3
+    old estimator           0.1929        0.1672
+    this module (plug-in)   0.2505        0.2455
 
-* Port validation: the old estimator *with* its gap filter on the pseudo-MSA gives 0.1895 against
-  the originally published 0.1894, so the old method is reproduced faithfully (and so is this one).
+* Port validation: the legacy pipeline end to end (its gap filter, 96 of 124 columns kept, on the
+  pseudo-MSA) reproduces the published 0.1894 *exactly* (0.189379).
 * Raw MI is strongly alignment-dependent (1.3285 bits on the pseudo-MSA, 0.7672 on MUSCLE), but APC
   removes almost all of that: under this module's estimator the alignment shifts K37-S40 APC by only
-  -0.005. That is average-product correction doing its job, not a coincidence of this pair.
-* So the change from the published 0.1894 to 0.2455 is mostly the *estimator* change (plus the column
-  set), not the move off the pseudo-MSA. Under the old estimator the alignment moves the value the
-  other way and much further (+0.157). Do not describe the shift as caused by the pseudo-MSA.
+  -0.005. That is average-product correction doing its job.
+* Under the old estimator the alignment also moves the value only slightly, and in the same
+  direction (0.1929 -> 0.1672, -0.026). Both estimators agree the alignment is not what changed the
+  published number; the change from 0.1894 to 0.2455 is the *estimator* (0.1894 -> 0.2505 at a fixed
+  alignment, +0.061) and the column set. Do not describe the shift as caused by the pseudo-MSA.
 
-``tests/test_coevolution.py::test_k37_s40_apc_decomposition_is_pinned`` pins these numbers.
+How the old-estimator row was produced, and two legacy defects it deliberately replicates. The row
+is the legacy script's own ``compute_mi_matrix`` and ``apply_apc``, reproduced in
+``tests/test_coevolution.py`` (``_legacy_apc``). That row exists to reproduce a published number, not
+to be right, so two legacy behaviours are replicated and must not be "fixed" in a port:
+
+1. Its pseudocount normalisation (marginals ``(count + lam/q)/(N + lam)``, joints
+   ``(joint + lam/q^2)/(N + lam)``) is not this module's plug-in estimate. (Its docstring states a
+   different formula from its code; the code is what produced the number.)
+2. Its ``apply_apc`` takes row means as ``MI.sum(axis=1)/(L-1)``, which *includes* the diagonal
+   ``MI[i,i] = H_i`` (a column entropy of 2-4 bits against pair MI around 0.1), contrary to its own
+   comment that the mean is over off-diagonal entries. Row means are therefore inflated. Only the
+   grand mean excludes the diagonal. :func:`apc_correct` here is correct (off-diagonal only).
+
+Fixing either in the port stops it reproducing 0.1894.
+
+Pinned by ``tests/test_coevolution.py``: ``test_k37_s40_apc_decomposition_is_pinned`` (the plug-in row,
+raw MI and the all-column values) and ``test_legacy_estimator_reproduces_the_published_value_and_the_old_row``
+(0.1894 and both old-estimator cells, from the in-test legacy port, no import of the legacy script).
+
+Memory: ``_mi_from_codes`` builds a dense ``(n_sequences, n_columns, 20)`` float64 one-hot array, 39 MB
+for the 1082 x 94 PduA set but about 800 MB at 5000 x 1000. Chunk over columns before pointing this at a
+much deeper or wider alignment.
 """
 from __future__ import annotations
 

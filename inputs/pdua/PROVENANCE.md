@@ -192,11 +192,13 @@ residues on the reference columns. Measured 2x2 (reference columns only):
 
 | K37-S40 MI-APC | pseudo-MSA | MUSCLE 5.3 |
 |---|---|---|
-| old estimator | 0.1906 | 0.3474 |
+| old estimator | 0.1929 | 0.1672 |
 | stage 05 estimator | 0.2505 | 0.2455 |
 
-The old estimator with its gap filter reproduces the published value on the pseudo-MSA (0.1895 vs
-0.1894). Raw MI is strongly alignment-dependent (1.3285 vs 0.7672 bits) but APC removes almost all of
+The legacy pipeline end to end (its gap filter, on the pseudo-MSA) reproduces the published value
+exactly (0.1894). Under the old estimator the alignment also moves the value only slightly and in the
+same direction (-0.026). The old-estimator row replicates two legacy defects on purpose (see the
+docstring). Raw MI is strongly alignment-dependent (1.3285 vs 0.7672 bits) but APC removes almost all of
 that, so the move from 0.1894 to 0.2455 is mostly the estimator, not the alignment. APC also depends
 on the column set (0.1889 over all 226 MUSCLE columns). Full discussion in the docstring of
 `src/bmcpore/coevolution.py`; pinned by `tests/test_coevolution.py::test_k37_s40_apc_decomposition_is_pinned`.

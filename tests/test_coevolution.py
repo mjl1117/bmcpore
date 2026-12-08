@@ -656,8 +656,8 @@ def test_k37_s40_apc_decomposition_is_pinned():
     the column set can move the published K37-S40 number silently.
 
     Tolerance 1e-4: the values are deterministic float64 computations quoted to 4 decimals, so 1e-4
-    admits only rounding, yet is ~50x smaller than the 0.0056 column-set effect it must detect and
-    far below the 0.005 alignment effect on APC.
+    admits only rounding, yet is ~500x smaller than the 0.0566 column-set effect (0.2455 vs 0.1889) it must
+    detect and 50x smaller than the 0.005 alignment effect on APC.
     """
     legacy = ROOT / "inputs" / "pdua" / "aligned_legacy_pseudomsa.fasta"
     apc_pseudo, mi_pseudo = _k37_s40(legacy)
@@ -669,3 +669,72 @@ def test_k37_s40_apc_decomposition_is_pinned():
     # column-set sensitivity: same raw MI, different APC when computed over every column
     assert _k37_s40(CANONICAL, all_columns=True)[0] == pytest.approx(0.1889, abs=1e-4)
     assert _k37_s40(legacy, all_columns=True)[0] == pytest.approx(0.1971, abs=1e-4)
+
+
+def test_s05_stale_dry_run_says_low_n_is_unknown_not_clean(tmp_path, caplog):
+    write_align(tmp_path, thin_col=1)  # 1 thin column, but nothing has been computed yet
+    with caplog.at_level(logging.WARNING, logger=s05.__name__):
+        res = s05.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert res.meta["would_run"] is True and res.meta["low_n"].startswith("unknown")
+    assert any("low_n" in m and "NOT computed" in m for m in _warnings(caplog))
+    # after a real run the current dry run reports the recorded state instead (no unknown warning)
+    s05.run(make_cfg(), StageIO(tmp_path))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=s05.__name__):
+        s05.run(make_cfg(), StageIO(tmp_path, dry_run=True))
+    assert any("low_n" in m for m in _warnings(caplog)) and not any("NOT computed" in m for m in _warnings(caplog))
+
+
+def _legacy_apc(codes21, lam=0.5):
+    """The legacy script's compute_mi_matrix + apply_apc, replicated INCLUDING its two defects.
+
+    Marginals are ``(count + lam/q)/(N + lam)`` and joints ``(joint + lam/q^2)/(N + lam)``; the
+    diagonal is the column entropy and ``apply_apc`` takes row means as ``MI.sum(1)/(L-1)``, which
+    includes that diagonal, while the grand mean is off-diagonal. Do not correct either.
+    """
+    q = 21
+    n, L = codes21.shape
+    oh = np.zeros((n, L, q))
+    r, c = np.indices(codes21.shape)
+    oh[r, c, codes21] = 1.0
+    ps = (oh.sum(0) + lam / q) / (n + lam)
+    flat = oh.reshape(n, L * q)
+    mi = np.zeros((L, L))
+    for i in range(L):
+        joint = (oh[:, i, :].T @ flat).reshape(q, L, q)
+        joint = (joint + lam / q**2) / (n + lam)
+        mi[i] = (joint * np.log2(joint / (ps[i][:, None, None] * ps[None, :, :]))).sum(axis=(0, 2))
+    mi[np.diag_indices(L)] = -(ps * np.log2(ps)).sum(1)
+    rm = mi.sum(1) / (L - 1)
+    grand = mi[~np.eye(L, dtype=bool)].mean()
+    return mi - np.outer(rm, rm) / grand
+
+
+def _legacy_k37_s40(path, gap_filter):
+    from bmcpore.align import find_reference_row
+    recs = read_fasta(path)
+    lut = np.full(256, 20, dtype=np.int16)  # anything not a standard residue is the gap state
+    for k, a in enumerate("ACDEFGHIKLMNPQRSTVWY"):
+        lut[ord(a)] = lut[ord(a.lower())] = k
+    codes = lut[np.frombuffer("".join(s for _, s in recs).encode(), np.uint8)].reshape(len(recs), -1)
+    ref = recs[find_reference_row(recs, "P0A1C7")][1]
+    refc = [c for c, ch in enumerate(ref) if ch != "-"]
+    cols = list(np.where((codes == 20).mean(0) <= 0.5)[0]) if gap_filter else refc
+    apc = _legacy_apc(codes[:, cols])
+    pos = {c: k for k, c in enumerate(cols)}
+    return float(apc[pos[refc[36]], pos[refc[39]]]), len(cols)
+
+
+def test_legacy_estimator_reproduces_the_published_value_and_the_old_row():
+    """Pins the old-estimator row and the port validation, with no import of the legacy script.
+
+    The gap-filtered legacy pipeline on the pseudo-MSA must give the published value to four decimals
+    (it gives it to six). If someone 'fixes' the legacy defects replicated in _legacy_apc this fails.
+    """
+    legacy = ROOT / "inputs" / "pdua" / "aligned_legacy_pseudomsa.fasta"
+    published, kept = _legacy_k37_s40(legacy, gap_filter=True)
+    assert kept == 96 and published == pytest.approx(0.1894, abs=1e-4)
+    assert _legacy_k37_s40(legacy, gap_filter=False)[0] == pytest.approx(0.1929, abs=1e-4)
+    assert _legacy_k37_s40(CANONICAL, gap_filter=False)[0] == pytest.approx(0.1672, abs=1e-4)
+    # the alignment moves the old-estimator value little and in the same direction as the new one
+    assert -0.05 < _legacy_k37_s40(CANONICAL, gap_filter=False)[0] - _legacy_k37_s40(legacy, gap_filter=False)[0] < 0
