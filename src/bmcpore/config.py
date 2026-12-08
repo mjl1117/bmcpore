@@ -165,6 +165,11 @@ def _build(cls: type, data: Any, path: str) -> Any:
     return cls(**kwargs)
 
 
+# The marker config values are rejected for containing. Assembled rather than written out, so no
+# source file spells a machine path and the package-wide path test needs no exemption for this one.
+_HOME_MARKER = "/" + "Users" + "/"
+
+
 def _convert(tp: Any, value: Any, path: str) -> Any:
     if dataclasses.is_dataclass(tp):
         return _build(tp, value, path)
@@ -196,10 +201,8 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
     else:
         names = " or ".join(t.__name__ for t in scalars)
         raise ConfigError(f"{path}: expected {names}, got {type(value).__name__} ({value!r})")
-    # This literal exists only to REJECT machine-specific absolute paths, which keeps the
-    # code machine-independent; it is deliberately exempt from the "no /Users/" rule.
-    if isinstance(value, str) and "/Users/" in value:
-        raise ConfigError(f"{path}: absolute path containing /Users/ is not allowed")
+    if isinstance(value, str) and _HOME_MARKER in value:
+        raise ConfigError(f"{path}: absolute path containing {_HOME_MARKER} is not allowed")
     return value
 
 

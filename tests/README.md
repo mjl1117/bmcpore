@@ -34,4 +34,5 @@ it look like evidence for the hypothesis it was never testing.
 | `test_docs_testing.py` | That `docs/testing.md` still describes the real suite |
 | `test_directory_docs.py` | That every directory has a README naming the files actually in it |
 | `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
+| `test_rosetta_session.py` | PyRosetta install discovery and one-time init, against a faked install; plus the package-wide no-hardcoded-path check |
 | `fixtures/` | Small hand-written inputs |
