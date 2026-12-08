@@ -53,9 +53,39 @@ targets:
 # reserved for the ddG stages, which are not in this repository yet, and requires your own
 # PyRosetta licence and install. No stage currently in the repository reads it.
 rosetta:
-  score_function: ref2015
-  repack_radius: 10.0
+  score_function: ref2015   # the score function every ddG and docking score is computed with
+  repack_radius: 10.0       # Angstroms around a mutated residue that are repacked
+  n_trials: 20              # independent repack/minimise trials per variant; the lowest-scoring is kept
+  backbone_minimization: true   # minimise the backbone as well as side chains
+  clash_fa_rep_fraction: 0.5    # a variant whose fa_rep exceeds wild type's by more than this fraction is classed a clash, not scored as a ddG
+  seed: 2026                # fixed base seed so a rerun reproduces the same trajectories
 ligands:
   - { name: 12PD, cid: 259994 }   # (S)-propane-1,2-diol
   - { name: PRA,  cid: 527 }      # propanal
   - { name: PRP,  cid: 104745 }   # propanoate
+symmetry:
+  # The six chains of the hexamer. Every one is mutated together so the assembly stays symmetric;
+  # stage 06 fails if the structure's chains disagree with this list.
+  equivalent_chains: [A, B, C, D, E, F]
+docking:
+  # Restraint anchor for the pore: the residues the ligand is pulled toward. NOT `pore_positions`
+  # (the positions that are scanned): that key picks what to mutate, this one fixes restraint geometry.
+  # PduJ numbering is PduA's shifted down by one (pore_positions [36, 39] vs [37, 40]),
+  # so PduA's 38-42 becomes 37-41.
+  pore_constraint_residues: [37, 41]
+  constraint_distance: 5.0   # Angstroms; target ligand-to-anchor distance of the pore restraint
+  constraint_stdev: 1.0      # Angstroms; width of the harmonic restraint around that distance
+  constraint_weight: 10.0    # weight of the restraint term
+  translation_range: 2.0     # Angstroms; rigid-body translation per perturbation
+  rotation_range: 45.0       # degrees; rigid-body rotation per perturbation
+  mc_kt: 1.0                 # Monte Carlo temperature in kT
+  tiers:
+    primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
+      positions: pore
+      ligands: all
+      n_trajectories: 100
+    screen:                  # the "upstream" extension: the other selected positions, one ligand, a quarter of the depth
+      positions: selected_minus_pore
+      ligands: [12PD]
+      n_trajectories: 25
+  promote: true              # redock a screened position at primary depth when its best variant beats the screen's own spread

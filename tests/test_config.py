@@ -17,6 +17,21 @@ MINIMAL = {
     "targets": {"selection": "quantile", "quantile": 0.5, "max_admitted_fraction": 0.1},
     "rosetta": {"score_function": "ref2015", "repack_radius": 8.0},
     "ligands": [{"name": "12PD", "cid": 259994}],
+    "symmetry": {"equivalent_chains": ["A", "B", "C", "D", "E", "F"]},
+    "docking": {
+        "pore_constraint_residues": [3, 4],
+        "constraint_distance": 5.0,
+        "constraint_stdev": 1.0,
+        "constraint_weight": 10.0,
+        "translation_range": 2.0,
+        "rotation_range": 45.0,
+        "mc_kt": 1.0,
+        "tiers": {
+            "primary": {"positions": "pore", "ligands": "all", "n_trajectories": 100},
+            "screen": {"positions": "selected_minus_pore", "ligands": ["12PD"], "n_trajectories": 25},
+        },
+        "promote": True,
+    },
 }
 
 
@@ -226,3 +241,55 @@ def test_min_sequences_must_be_an_int(tmp_path):
         data = {**MINIMAL, "conservation": {"gap_threshold": 0.5, "min_sequences": bad}}
         with pytest.raises(ConfigError, match="conservation.min_sequences"):
             load_config(_write(tmp_path, data))
+
+
+def test_symmetry_and_docking_blocks_load_from_the_shipped_configs():
+    cfg = load_config(CONFIGS / "pdua.yaml")
+    assert cfg.symmetry.equivalent_chains == ["A", "B", "C", "D", "E", "F"]
+    assert cfg.docking.pore_constraint_residues == [38, 42]
+    assert cfg.pore_positions == [37, 40]          # distinct key, not the anchor
+    assert cfg.rosetta.n_trials == 20 and cfg.rosetta.seed == 2026
+    assert cfg.docking.tiers["primary"].n_trajectories == 100
+    assert cfg.docking.tiers["screen"].n_trajectories == 25
+    assert cfg.docking.tiers["screen"].ligands == ["12PD"]
+
+
+def test_pduj_restraint_anchor_is_shifted_with_its_pore_positions():
+    cfg = load_config(CONFIGS / "pduj.yaml")
+    assert cfg.docking.pore_constraint_residues == [37, 41]
+    assert cfg.pore_positions == [36, 39]
+
+
+def test_a_tier_naming_an_unknown_position_set_is_rejected(tmp_path):
+    # positions must be one of "pore", "selected", "selected_minus_pore", "all"
+    tiers = {"primary": {"positions": "everything", "ligands": "all", "n_trajectories": 100}}
+    bad = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
+    with pytest.raises(ConfigError, match="positions"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_every_documented_position_set_is_accepted(tmp_path):
+    for name in ("pore", "selected", "selected_minus_pore", "all"):
+        tiers = {"t": {"positions": name, "ligands": "all", "n_trajectories": 1}}
+        ok = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
+        assert load_config(_write(tmp_path, ok)).docking.tiers["t"].positions == name
+
+
+@pytest.mark.parametrize("chains", [["A", "A"], []])
+def test_equivalent_chains_must_be_non_empty_and_unique(tmp_path, chains):
+    bad = {**MINIMAL, "symmetry": {"equivalent_chains": chains}}
+    with pytest.raises(ConfigError, match="equivalent_chains"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_rosetta_defaults_apply_when_the_new_keys_are_omitted(tmp_path):
+    c = load_config(_write(tmp_path, MINIMAL))
+    assert (c.rosetta.n_trials, c.rosetta.backbone_minimization) == (20, True)
+    assert (c.rosetta.clash_fa_rep_fraction, c.rosetta.seed) == (0.5, 2026)
+
+
+def test_tier_ligands_must_be_a_string_or_a_list_of_strings(tmp_path):
+    tiers = {"t": {"positions": "pore", "ligands": 7, "n_trajectories": 1}}
+    bad = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
+    with pytest.raises(ConfigError, match="ligands"):
+        load_config(_write(tmp_path, bad))

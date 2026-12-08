@@ -71,12 +71,51 @@ class TargetsCfg:
 class RosettaCfg:
     score_function: str
     repack_radius: float
+    # Independent repack/minimise trials per variant; the lowest-scoring one is kept.
+    n_trials: int = 20
+    # Minimise backbone as well as side chains after repacking each variant.
+    backbone_minimization: bool = True
+    # A variant whose fa_rep exceeds the wild type's by more than this fraction is classed as a clash.
+    clash_fa_rep_fraction: float = 0.5
+    # Base random seed, so a rerun reproduces the same trajectories.
+    seed: int = 2026
 
 
 @dataclass(frozen=True)
 class LigandCfg:
     name: str
     cid: int
+
+
+@dataclass(frozen=True)
+class SymmetryCfg:
+    # Chains related by the assembly's symmetry; every one is mutated together so the assembly stays symmetric.
+    equivalent_chains: list[str]
+
+
+# The closed set of `docking.tiers.*.positions` values; load_config rejects anything else.
+TIER_POSITION_SETS = ("pore", "selected", "selected_minus_pore", "all")
+
+
+@dataclass(frozen=True)
+class TierCfg:
+    positions: str                 # one of TIER_POSITION_SETS
+    ligands: str | list[str]       # "all" or an explicit list of ligand names
+    n_trajectories: int
+
+
+@dataclass(frozen=True)
+class DockingCfg:
+    # Residues anchoring the pore restraint. NOT `pore_positions` (the scanned positions): distinct jobs.
+    pore_constraint_residues: list[int]
+    constraint_distance: float
+    constraint_stdev: float
+    constraint_weight: float
+    translation_range: float
+    rotation_range: float
+    mc_kt: float
+    tiers: dict[str, TierCfg]
+    promote: bool
 
 
 @dataclass(frozen=True)
@@ -90,6 +129,8 @@ class RegimeConfig:
     targets: TargetsCfg
     rosetta: RosettaCfg
     ligands: list[LigandCfg]
+    symmetry: SymmetryCfg
+    docking: DockingCfg
 
 
 @dataclass(frozen=True)
@@ -136,7 +177,19 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
             raise ConfigError(f"{path}: expected a list")
         (inner,) = get_args(tp)
         return [_convert(inner, v, f"{path}[{i}]") for i, v in enumerate(value)]
-    scalars = [t for t in (get_args(tp) or (tp,)) if t is not type(None)]
+    if get_origin(tp) is dict:
+        if not isinstance(value, dict):
+            raise ConfigError(f"{path}: expected a mapping")
+        key_tp, val_tp = get_args(tp)
+        for k in value:
+            _convert(key_tp, k, f"{path}.{k}")
+        return {k: _convert(val_tp, v, f"{path}.{k}") for k, v in value.items()}
+    if isinstance(value, list):
+        # A union with a list arm (e.g. `str | list[str]`) takes the list arm for list values.
+        (list_arm,) = [t for t in get_args(tp) if get_origin(t) is list] or [None]
+        if list_arm is not None:
+            return _convert(list_arm, value, path)
+    scalars = [t for t in (get_args(tp) or (tp,)) if t is not type(None) and get_origin(t) is None]
     for t in scalars:
         if _is_instance(value, t):
             break
@@ -165,4 +218,17 @@ def load_config(path: Path | str) -> RegimeConfig:
     """Load and validate a regime YAML file."""
     with open(path) as fh:
         data = yaml.safe_load(fh)
-    return _build(RegimeConfig, data, "")
+    cfg = _build(RegimeConfig, data, "")
+    _validate(cfg)
+    return cfg
+
+
+def _validate(cfg: RegimeConfig) -> None:
+    chains = cfg.symmetry.equivalent_chains
+    if not chains or len(set(chains)) != len(chains):
+        raise ConfigError(f"symmetry.equivalent_chains: must be non-empty and unique, got {chains!r}")
+    for name, tier in cfg.docking.tiers.items():
+        if tier.positions not in TIER_POSITION_SETS:
+            raise ConfigError(
+                f"docking.tiers.{name}.positions: {tier.positions!r} is not one of {list(TIER_POSITION_SETS)}"
+            )
