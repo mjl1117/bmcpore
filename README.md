@@ -47,8 +47,8 @@ University of Washington CoMotion office (`license@uw.edu`).
 - Licence text: https://docs.rosettacommons.org/docs/latest/LICENSE
 
 The mechanism changed recently: as of a 2024 licensing update the non-commercial licence is
-reported to come with the download rather than requiring a separate form, but sources conflict and
-older pages still describe a form. Confirm the current terms on the official download page rather
+reported in Rosetta Commons forum guidance to come with the download rather than requiring a
+separate form, but sources conflict and older University of Washington pages still describe a form. Confirm the current terms on the official download page rather
 than relying on this paragraph.
 
 Nothing in this repository as it currently stands requires PyRosetta — stages 01–05 are pure
@@ -75,7 +75,8 @@ MUSCLE 5 (preferred) or Clustal Omega.
 
 ## Worked example
 
-Runs offline in about a second, against a committed 50-sequence subset:
+Runs offline in about a second, against a committed 50-sequence subset (output abridged; the
+conserved-positions table and two rows of each table below are omitted):
 
 ```
 $ python examples/worked_example.py
@@ -90,6 +91,7 @@ residue_num
 93               S      0.8144           0.1          14
 94               Q      0.7522           0.0          12
 82               T      0.7386           0.0          13
+...
 
 Pore positions from the config:
             ref_aa  mutability  gap_fraction  n_aa_types
@@ -111,7 +113,8 @@ Three things to notice:
   printed by the code, not written into this README.
 - **Nothing here asserts anything about the pore.** K37 and S40 are printed because the config
   names them, under a heading that reports and does not judge. Whether the pore is unusually
-  mutable is the question the pipeline exists to measure, so no test and no output asserts it.
+  mutable is the question the pipeline exists to measure, so no validation test and no output
+  asserts it.
 
 `examples/expected/conservation_subset.csv` is the committed expected output, and
 `tests/test_worked_example.py` runs the example as a subprocess and diffs against it, so the
@@ -139,10 +142,18 @@ fails this test on the effect-size leg, not "fails to recover the coupling".
 Five stages, run individually or in order:
 
 ```bash
-bmcpore stages                              # list them in execution order
+bmcpore stages                                        # list them in execution order
+bmcpore run --config configs/pdua.yaml all --dry-run  # what would run; writes nothing
+
+# Each stage consumes the previous stage's output, so start at 01. Using --from-file here
+# avoids the live UniProt query, which no longer returns the published set (see Caveats).
+bmcpore run --config configs/pdua.yaml 01_fetch_homologs --from-file inputs/pdua/homologs.fasta
+bmcpore run --config configs/pdua.yaml 02_align
 bmcpore run --config configs/pdua.yaml 03_conservation
-bmcpore run --config configs/pdua.yaml all --dry-run
 ```
+
+Running a later stage first is not an error you have to diagnose: stage 03 on a fresh clone exits
+non-zero with `out/pdua/aligned.fasta is missing; run 02_align first`.
 
 | Stage | Does | Key output |
 |---|---|---|
@@ -179,11 +190,13 @@ Degradation travels with the data instead of living in a log line you might not 
 | `low_n` | `conservation.csv` row | Fewer aligned sequences at this column than `min_sequences` |
 | `below_min_sequences` | stage meta | The whole set is smaller than `min_sequences` |
 | `DEGRADED` | CLI stage line | Any of the above is bad for this stage |
-| `tool_check` | dry-run meta | Currency was judged against recorded tool versions, not probed ones |
+| `tool_check` | dry-run meta, stage 02 | Currency was judged against recorded tool versions, not probed ones |
 | `blocked_by` | dry-run meta | Why the work could not start, instead of raising |
 
-Two refusals are behaviour rather than bugs. `VacuousFilterError` is raised when a selection filter
-would admit everything, because a filter that excludes nothing is not a filter. `ReferenceNotFound`
+Two refusals are behaviour rather than bugs. `VacuousFilterError` is raised when the selection
+admits nothing, or would admit nearly everything — a filter that excludes nothing is not a filter.
+With the shipped quantile only the first case can fire; the second is kept as a guard against a
+configuration that reintroduces the bug it was written for. `ReferenceNotFound`
 is raised when the reference accession matches zero header fields **or more than one**, rather than
 picking the first.
 
@@ -212,8 +225,15 @@ asymmetry is documented rather than resolved.
 
 Eleven published residue identities, the `IGSGL` motif at 38–42, the `H + KL = log2(20)` identity,
 and the PduA/PduJ identity band are asserted in `tests/test_biology.py`. These are validation
-tests: each asserts something true independently of the project's hypothesis. No test asserts a
-pore/non-pore ratio or a mutability rank, because those are the measurements.
+tests: each asserts something true independently of the project's hypothesis, and
+`tests/test_biology.py` names what it refuses to assert — the pore/non-pore mutability ratio, the
+mutability rank of K37 or S40, any frustration claim — so the exclusion is enforced where a reader
+can check it.
+
+Those figures *are* pinned elsewhere, in `tests/test_committed_inputs.py`, and that is a different
+claim: a reproducibility regression that catches drift in the committed alignment, not an assertion
+that the numbers are biologically right. If the alignment is ever regenerated, those pins and
+`PROVENANCE.md` must move in the same commit.
 
 ## Caveats
 
@@ -225,16 +245,18 @@ pore/non-pore ratio or a mutability rank, because those are the measurements.
   stage 01 against the committed set with
   `bmcpore run --config configs/pdua.yaml 01_fetch_homologs --from-file inputs/pdua/homologs.fasta`
   rather than the live query.
-- **The homolog set is a BMC shell-protein family set, not PduA orthologs.** Roughly 33% is EutM
+- **The homolog set is a BMC shell-protein family set, not PduA orthologs.** About 34% is EutM
   and 9% PduA. Reporting conservation per PduA residue number does not imply that a homolog carries
-  K37 or S40; across the whole family, column 40 is 55.9% G and 28.7% S. Tests that concern PduA
+  K37 or S40; across the whole family, reference residue 40 — alignment column 117 — is 55.9% G and
+  28.7% S. Tests that concern PduA
   orthologs specifically scope to the curated `GN=pduA` gene symbol, and that scope was chosen
   after the free-text description scope was found to fail — the order of discovery is recorded in
   the module rather than tidied away.
 - **The set is highly redundant.** 89.1% of sequences have a ≥90%-identical partner, so column
   entropies are weighted toward whichever organisms were sequenced most.
   `scripts/robustness_dedup.py` recomputes the profile on clustered representatives; the ranking is
-  robust (Spearman 0.987) but the absolute ratio moves.
+  robust (Spearman 0.987 against the full set at the >=90% identity threshold) but the absolute
+  ratio moves.
 - **`targets.quantile` is a compute budget, not a measurement.** It fixes how many positions get a
   saturation scan (42 of 94 at 0.55). No distribution calibrates it.
 - **Stage 05 replicates two defects of the original estimator on purpose**, because reproducing a

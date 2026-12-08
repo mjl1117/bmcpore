@@ -72,7 +72,7 @@ Stage 02 (alignment) reproduces it. With the shipped `configs/pdua.yaml` (`align
 1,082 sequences use `-align`), running stage 01 (homolog fetch) with `--from-file inputs/pdua/homologs.fasta` and then
 stage 02 writes an `aligned.fasta` that is **byte-identical** to `aligned_muscle5.fasta` (226 columns,
 reference at row 162, `fallback_used: False`). `tests/test_committed_inputs.py` checks exactly that
-(`pytest -m slow`, about five minutes, deselected by default).
+(`pytest -m slow`, about four minutes, deselected by default).
 
 Byte-identity is expected only for the recorded MUSCLE build (`muscle 5.3.osxarm64 []`) on an
 equivalent platform: a different MUSCLE build or CPU architecture may produce different bytes from
@@ -179,7 +179,7 @@ other.
 ## How stage 01 uses these
 
 The default is the live query. Using the committed set is an explicit opt-in
-(`StageIO(from_file=Path("inputs/pdua/homologs.fasta"))`; the CLI will expose it as `--from-file`), and the stage then
+(`StageIO(from_file=Path("inputs/pdua/homologs.fasta"))`; the CLI exposes it as `--from-file`), and the stage then
 writes `fetch_meta.json` with `source: committed_file`, the file's path and its SHA-256.
 It never presents the committed set as a fresh fetch.
 
