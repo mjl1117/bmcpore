@@ -1,0 +1,86 @@
+# Running the tests
+
+This is the one `docs/` page that exists before the rest of the documentation. It is here because
+"`pytest` is green offline" is a claim anyone should be able to reproduce, and on some machines it
+cannot be reproduced without knowing which environment holds what.
+
+## The easy case: one environment
+
+```
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+pytest
+```
+
+`pip install -e '.[dev]'` brings Biopython, pandas, NumPy, SciPy, PyYAML, requests and pytest. It does
+**not** bring a multiple-sequence aligner. Install MUSCLE 5 and, optionally, Clustal Omega
+(for example `conda install -c bioconda muscle=5 clustalo`). The tests that need an aligner are
+skipped when `muscle` / `clustalo` is not on `PATH`; nothing is stubbed.
+
+## The split case: pytest in one environment, everything else in another
+
+The reference development machine has two conda environments, and neither is sufficient alone:
+
+| environment | has | lacks |
+|---|---|---|
+| `membrane-image` | `pytest` | Biopython, so the suite cannot even be collected (`bmcpore.align` imports Bio) |
+| `pyrosetta_env` | Biopython 1.86, pandas, NumPy, PyYAML, requests, `muscle 5.3`, `clustalo 1.2.4` in its `bin/` | `pytest` |
+
+The bridge borrows pytest from the first environment without installing anything into the second:
+build a directory of symlinks to pytest and the packages it needs, and put it on `PYTHONPATH` for
+the second environment's interpreter.
+
+```
+SHIM=/some/writable/dir/pytestpath      # any empty directory you control
+SP=<membrane-image env>/lib/python3.11/site-packages
+mkdir -p "$SHIM"
+for m in _pytest iniconfig packaging pluggy py.py pygments pytest; do ln -s "$SP/$m" "$SHIM/$m"; done
+```
+
+then, from the repository root:
+
+```
+cd <repo> && \
+PATH=<pyrosetta_env>/bin:$PATH \
+PYTHONPATH=$SHIM \
+<pyrosetta_env>/bin/python -m pytest
+```
+
+`PATH` puts that environment's `muscle` and `clustalo` in front, so the aligner tests run for real.
+`PYTHONPATH` supplies only pytest; the package under test is found through `tests/conftest.py`
+(it adds `src/` when `bmcpore` is not installed).
+
+Nothing here is a mock of a missing dependency. If a dependency is missing the suite fails to
+collect, which is the correct outcome: a green run produced by stubbing Biopython would say nothing.
+
+## What the default run deselects
+
+`pyproject.toml` sets `addopts = "-q -m 'not network and not slow'"`. Seven tests are deselected:
+
+| marker | count | what | why it is not in the default run |
+|---|---|---|---|
+| `network` | 6 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef | they need the internet and a UniRef release that still returns what the test expects. A default run must work offline. |
+| `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
+
+The count at the end of a default run reads `N passed, 7 deselected`.
+
+Run them explicitly (a later `-m` overrides the default):
+
+```
+pytest -m slow          # needs muscle 5 on PATH; about four minutes
+pytest -m network       # needs the internet
+```
+
+The byte-for-byte comparison holds only for the MUSCLE build recorded in
+`inputs/pdua/PROVENANCE.md` (5.3 on macOS arm64). On another build or platform a mismatch is an
+aligner difference, not a corrupt committed file; the conservation figures are the portable check.
+
+The six network tests passed at commit `fa6fe33`, and again (6 passed in 11 s) on the day the CLI and
+worked example were added. They depend on UniProt being reachable and on the cluster still being
+roughly what the tests assume; a failure there on a machine with no route to UniProt is an
+environment fact, not a regression, and nothing in the offline suite stands in for them.
+
+## What a green default run looks like
+
+At the commit that added the CLI: `555 passed, 7 deselected`, with no skips when `muscle` and
+`clustalo` are on `PATH`.
