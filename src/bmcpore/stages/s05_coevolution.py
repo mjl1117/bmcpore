@@ -1,0 +1,261 @@
+"""Stage 05: coevolution by mutual information with average-product correction.
+
+Outputs (all in the stage directory):
+
+``mi_raw.csv``, ``mi_apc.csv``
+    ``L x L`` matrices, ``L`` the reference length, indexed by ``residue_num`` with one column per
+    reference residue (named ``"1"`` .. ``"L"``), followed by three provenance columns on every row:
+    ``aligner``, ``fallback_used`` (both copied from ``align_meta.json``) and ``low_n`` (this
+    *column's* flag: fewer than ``conservation.min_sequences`` standard residues, counted as stage 03
+    counts them). A blank cell is a pair with no row observed in both columns (no data); ``0.0`` is a
+    measured zero. In ``mi_raw`` the diagonal is the column entropy, in ``mi_apc`` it is ``0.0``
+    (undefined, excluded from the correction).
+``top_coevolving_pairs.csv``
+    The ``TOP_N`` highest-APC pairs: ``i, j, ref_aa_i, ref_aa_j, apc, mi_raw, aligner, fallback_used,
+    low_n``. A pair's ``low_n`` is ``low_n_i OR low_n_j``: its MI is untrustworthy if either column
+    is thin. Pairs with no measurement (NaN) are not ranked.
+``coevolution_meta.json``
+    The measured counts (which are cross-checked against the CSVs before a no-op is trusted), the
+    provenance, ``pore_pair`` (the APC of the configured pore positions) and the recorded reason the
+    contact-distance output is not produced.
+
+Finite-sample bias: MI here is the plug-in estimate with no correction (see
+:mod:`bmcpore.coevolution`); it is inflated for thin pairs, which is what ``low_n`` marks.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from math import comb
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from bmcpore.align import find_reference_row
+from bmcpore.coevolution import _mi_from_codes, apc_correct, reference_columns, top_pairs
+from bmcpore.config import RegimeConfig, StageResult
+from bmcpore.fasta import read_fasta
+from bmcpore.io import is_current, write_manifest
+from bmcpore.stages.common import StageIO, invalidate, write_csv, write_json
+from bmcpore.stages.s02_align import META as ALIGN_META
+from bmcpore.stages.s02_align import OUTPUT as ALIGNMENT
+from bmcpore.stages.s02_align import STAGE as ALIGN_STAGE
+from bmcpore.stages.s02_align import load_align_meta
+
+STAGE = "05_coevolution"
+RAW, APC, PAIRS, META = "mi_raw.csv", "mi_apc.csv", "top_coevolving_pairs.csv", "coevolution_meta.json"
+TOP_N = 50
+_PROVENANCE = ["aligner", "fallback_used", "low_n"]
+_PAIR_COLUMNS = ["i", "j", "ref_aa_i", "ref_aa_j", "apc", "mi_raw"] + _PROVENANCE
+
+log = logging.getLogger(__name__)
+
+
+def _read_meta(path: Path) -> dict:
+    meta = load_align_meta(path)
+    if not isinstance(meta.get("aligner"), str) or not meta["aligner"]:
+        raise ValueError(f"{path}: 'aligner' must be a non-empty string; re-run stage {ALIGN_STAGE}")
+    return meta
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _params(cfg: RegimeConfig) -> dict:
+    return {"reference": cfg.protein.uniprot, "min_sequences": cfg.conservation.min_sequences,
+            "top_n": TOP_N, "pore_positions": list(cfg.pore_positions), "wt_pdb": cfg.structure.wt_pdb}
+
+
+def _contact_reason(cfg: RegimeConfig) -> str:
+    return (f"structure {cfg.structure.wt_pdb} is produced by stage 06 and the mapping from its residue "
+            "numbering to the reference numbering is not validated yet; contact_vs_apc.csv is not written")
+
+
+def _warn_degraded(fallback: bool, n_low_cols: int, n_low_pairs: int, n_pairs: int, n_res: int) -> None:
+    """A property of the recorded state, so it fires on a no-op and a dry run as well as a recompute."""
+    if fallback:
+        log.warning(
+            "stage %s: coevolution rests on the pairwise FALLBACK alignment (fallback_used=True), which "
+            "is not a true MSA; mutual information from it is not trustworthy.", STAGE)
+    if n_low_cols:
+        log.warning(
+            "stage %s: %d of %d columns hold fewer than conservation.min_sequences standard residues, so "
+            "%d of %d pairs are low_n; plug-in MI is biased upward for thin pairs.",
+            STAGE, n_low_cols, n_res, n_low_pairs, n_pairs)
+
+
+def _missing(aln: Path, meta_path: Path) -> str | None:
+    for p in (aln, meta_path):
+        if not p.exists():
+            return f"{p} is missing; run {ALIGN_STAGE} first"
+    return None
+
+
+def _flag(col: pd.Series) -> bool | None:
+    """The single value of a boolean provenance column, or None if the rows disagree."""
+    return bool(col.iloc[0]) if len(col) and col.nunique() == 1 else None
+
+
+def _measured(out_dir: Path) -> dict:
+    """What the three CSVs actually say, to compare with the sidecar. Raises on any malformed file."""
+    tables = {}
+    for name in (RAW, APC):
+        t = pd.read_csv(out_dir / name, index_col="residue_num")
+        for col in ("fallback_used", "low_n"):
+            if t[col].dtype != bool:
+                raise ValueError(f"{name}: {col} must be boolean")
+        tables[name] = t
+    apc, raw = tables[APC], tables[RAW]
+    if not (apc[_PROVENANCE].equals(raw[_PROVENANCE]) and list(apc.index) == list(raw.index)):
+        raise ValueError("mi_raw.csv and mi_apc.csv disagree on provenance")
+    values = apc.drop(columns=_PROVENANCE).to_numpy(dtype=float)
+    n_res = len(apc)
+    k = int(apc["low_n"].sum())
+    top = pd.read_csv(out_dir / PAIRS)
+    return {
+        "aligner": apc["aligner"].iloc[0] if apc["aligner"].nunique() == 1 else None,
+        "fallback_used": _flag(apc["fallback_used"]),
+        "n_residues": n_res,
+        "n_low_n_columns": k,
+        "n_low_n_pairs": comb(n_res, 2) - comb(n_res - k, 2),
+        "n_nan_pairs": int(np.isnan(values[np.triu_indices(n_res, 1)]).sum()),
+        "n_top_pairs": len(top),
+        "n_top_low_n": int(top["low_n"].astype(bool).sum()),
+        "n_top_fallback": int(top["fallback_used"].astype(bool).sum()),
+    }
+
+
+def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str | None, dict | None]:
+    """``(None, sidecar)`` if the outputs are current and agree with the sidecar, else ``(reason, None)``.
+
+    The manifest hashes inputs and parameters but never an output, so (as in stage 04) the sidecar's
+    SHA-256 joins the compared params and every count it reports is recomputed from the CSVs; a
+    CSV or sidecar edited after the fact is rebuilt rather than trusted. Any problem is "not
+    current", never an exception.
+    """
+    meta_path, out = out_dir / META, out_dir / PAIRS
+    try:
+        side = json.loads(meta_path.read_text(encoding="utf-8"))
+        digest = _sha256(meta_path)
+    except (OSError, ValueError):
+        return "output missing or sidecar missing or unreadable", None
+    if not isinstance(side, dict):
+        return "sidecar is not a JSON object", None
+    if not all((out_dir / n).exists() for n in (RAW, APC, PAIRS)):
+        return "an output file is missing", None
+    if not is_current(out, inputs, {**params, "sidecar_sha256": digest}, {}):
+        return "output missing or inputs, parameters or sidecar changed", None
+    try:
+        actual = _measured(out_dir)
+    except (OSError, ValueError, KeyError):
+        return "an output table is unreadable", None
+    if any(side.get(k) != v for k, v in actual.items()):
+        return "sidecar and output tables disagree", None
+    return None, side
+
+
+def _pore_pair(cfg: RegimeConfig, apc: np.ndarray, mi: np.ndarray, resnums: list[int]) -> dict | None:
+    if len(cfg.pore_positions) != 2:
+        return None
+    i, j = sorted(cfg.pore_positions)
+    out = {"i": i, "j": j, "apc": None, "mi_raw": None}
+    if i in resnums and j in resnums and i != j:
+        a, b = resnums.index(i), resnums.index(j)
+        for key, m in (("apc", apc), ("mi_raw", mi)):
+            v = float(m[a, b])
+            out[key] = None if np.isnan(v) else v
+    return out
+
+
+def _matrix_frame(m: np.ndarray, resnums: list[int], prov: pd.DataFrame) -> pd.DataFrame:
+    df = pd.DataFrame(m, index=pd.Index(resnums, name="residue_num"), columns=[str(r) for r in resnums])
+    return pd.concat([df, prov], axis=1)
+
+
+def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
+    """Compute MI and MI-APC; no-op when current. See ``bmcpore.stages`` for ``io``."""
+    aln, meta_path = io.out_dir / ALIGNMENT, io.out_dir / ALIGN_META
+    out, side_path = io.out_dir / PAIRS, io.out_dir / META
+    outputs = [io.out_dir / RAW, io.out_dir / APC, out, side_path]
+    inputs, params = [aln, meta_path], _params(cfg)
+    min_seqs = cfg.conservation.min_sequences
+
+    problem = _missing(aln, meta_path)
+    meta = None
+    if problem is None:
+        try:
+            meta = _read_meta(meta_path)
+        except (OSError, ValueError) as exc:
+            if not io.dry_run:
+                raise
+            problem = str(exc)
+    if problem is not None:
+        if io.dry_run:
+            return StageResult(STAGE, [], skipped=False,
+                               meta={"dry_run": True, "would_run": False, "blocked_by": problem})
+        raise FileNotFoundError(f"{STAGE}: {problem}")
+
+    reason = "forced" if io.force else None
+    if reason is None:
+        reason, side = _stale_reason(io.out_dir, inputs, params)
+        if reason is None:
+            n = side["n_residues"]
+            _warn_degraded(side["fallback_used"], side["n_low_n_columns"], side["n_low_n_pairs"], comb(n, 2), n)
+            return StageResult(STAGE, outputs, skipped=True, meta={**side, "dry_run": io.dry_run, "would_run": False})
+    if io.dry_run:
+        _warn_degraded(meta["fallback_used"], 0, 0, 0, 0)
+        return StageResult(STAGE, [], skipped=False,
+                           meta={"dry_run": True, "would_run": True, "rerun_reason": reason,
+                                 "aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
+                                 "would_write": [str(p) for p in outputs]})
+
+    records = read_fasta(aln)
+    ref_row = find_reference_row(records, cfg.protein.uniprot)
+    codes, resnums, ref_aa = reference_columns(records, ref_row)
+    mi = _mi_from_codes(codes)
+    apc = apc_correct(mi)
+
+    depth = (codes >= 0).sum(axis=0)
+    low_col = depth < min_seqs
+    n_res = len(resnums)
+    prov = pd.DataFrame({"aligner": meta["aligner"], "fallback_used": meta["fallback_used"], "low_n": low_col},
+                        index=pd.Index(resnums, name="residue_num"))
+
+    top = top_pairs(apc, resnums, TOP_N)
+    pos = {r: k for k, r in enumerate(resnums)}
+    a = top["i"].map(pos).to_numpy(dtype=int)
+    b = top["j"].map(pos).to_numpy(dtype=int)
+    table = pd.DataFrame({
+        "i": top["i"].to_numpy(), "j": top["j"].to_numpy(),
+        "ref_aa_i": [ref_aa[k] for k in a], "ref_aa_j": [ref_aa[k] for k in b],
+        "apc": top["apc"].to_numpy(), "mi_raw": mi[a, b],
+        "aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
+        "low_n": low_col[a] | low_col[b],
+    })[_PAIR_COLUMNS]
+
+    k = int(low_col.sum())
+    sidecar = {
+        "stage": STAGE, "aligner": meta["aligner"], "fallback_used": meta["fallback_used"],
+        "reference": cfg.protein.uniprot, "min_sequences": min_seqs, "top_n": TOP_N,
+        "n_sequences": len(records), "n_residues": n_res, "n_low_n_columns": k,
+        "n_low_n_pairs": comb(n_res, 2) - comb(n_res - k, 2),
+        "n_nan_pairs": int(np.isnan(mi[np.triu_indices(n_res, 1)]).sum()),
+        "n_top_pairs": len(table), "n_top_low_n": int(table["low_n"].sum()),
+        "n_top_fallback": int(table["fallback_used"].sum()),
+        "pore_pair": _pore_pair(cfg, apc, mi, resnums),
+        "contact_output": None, "contact_skipped_reason": _contact_reason(cfg),
+    }
+    _warn_degraded(meta["fallback_used"], k, sidecar["n_low_n_pairs"], comb(n_res, 2), n_res)
+
+    io.out_dir.mkdir(parents=True, exist_ok=True)
+    invalidate(out)
+    write_csv(outputs[0], _matrix_frame(mi, resnums, prov))
+    write_csv(outputs[1], _matrix_frame(apc, resnums, prov))
+    write_csv(out, table, index=False)
+    write_json(side_path, sidecar)
+    write_manifest(out, inputs, {**params, "sidecar_sha256": _sha256(side_path)}, {})
+    return StageResult(STAGE, outputs, skipped=False,
+                       meta={**sidecar, "dry_run": False, "would_run": True, "rerun_reason": reason})

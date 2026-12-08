@@ -55,7 +55,7 @@ def table(out_dir):
 # ── registry ─────────────────────────────────────────────────────────────────
 
 def test_stages_03_and_04_are_registered_in_pipeline_order():
-    assert list(STAGES)[-2:] == ["03_conservation", "04_select_targets"]
+    assert list(STAGES)[2:4] == ["03_conservation", "04_select_targets"]
     assert STAGES["03_conservation"] is s03.run and STAGES["04_select_targets"] is s04.run
     assert s03.STAGE == "03_conservation" and s04.STAGE == "04_select_targets"
 
