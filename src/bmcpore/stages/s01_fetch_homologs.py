@@ -103,7 +103,10 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     fresh = (
         not io.force
         and _meta_source(meta_path) == source
-        and is_current(out, inputs, params, {})
+        # Both artifacts are hashed, so a hand-edited fetch_meta.json is stale rather than
+        # trusted. On a LIVE regime that means a re-fetch, which is the fail-stale direction:
+        # the recorded provenance no longer describes the stored homologs.
+        and is_current(out, inputs, params, {}, outputs=[out, meta_path])
     )
     if fresh:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -182,7 +185,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     invalidate(out)
     write_fasta(out, records)
     write_json(meta_path, fetch_meta)
-    write_manifest(out, inputs, params, {})
+    write_manifest(out, inputs, params, {}, outputs=[out, meta_path])
     return StageResult(
         STAGE, [out, meta_path], skipped=False,
         meta={**fetch_meta, "n_fetched": fetch_meta["n_raw_hits"], "n_kept": fetch_meta["n_kept_homologs"],

@@ -168,3 +168,83 @@ def test_failed_write_leaves_no_tmp_file(files, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         write_manifest(out, [inp], PARAMS, TOOLS)
     assert sorted(p.name for p in out.parent.iterdir()) == ["i.fasta", "o.csv"]
+
+
+# ── output hashing (Ruling 53) ───────────────────────────────────────────────
+#
+# A manifest vouches for the output it sits beside, so it hashes that output as
+# well as the inputs. Every test below edits an OUTPUT and nothing else.
+
+
+def test_manifest_records_output_sha256(files):
+    out, inp = files
+    data = json.loads(write_manifest(out, [inp], PARAMS, TOOLS).read_text())
+    assert data["outputs"] == {str(out): hashlib.sha256(b"y").hexdigest()}
+
+
+def test_manifest_stale_when_the_output_changes_by_one_byte(files):
+    out, inp = files
+    _fresh(files)
+    out.write_text("z")  # same length, one byte different
+    assert not is_current(out, [inp], PARAMS, TOOLS)
+
+
+def test_manifest_stale_when_the_output_is_truncated_to_empty(files):
+    out, inp = files
+    _fresh(files)
+    out.write_text("")
+    assert not is_current(out, [inp], PARAMS, TOOLS)
+
+
+def test_manifest_current_when_the_output_is_rewritten_byte_identically(files):
+    """Positive control: re-writing the same bytes must NOT invalidate, or every stage re-runs always."""
+    out, inp = files
+    _fresh(files)
+    out.write_text("y")
+    os.utime(out, (1_000_000, 1_000_000))
+    assert is_current(out, [inp], PARAMS, TOOLS)
+
+
+def test_a_manifest_written_before_output_hashing_is_not_current(files):
+    """A pre-existing manifest has no 'outputs' key. Fail stale, never fail fresh: re-run."""
+    out, inp = files
+    manifest = write_manifest(out, [inp], PARAMS, TOOLS)
+    data = json.loads(manifest.read_text())
+    del data["outputs"]
+    manifest.write_text(json.dumps(data))
+    assert not is_current(out, [inp], PARAMS, TOOLS)
+
+
+def test_manifest_stale_when_a_secondary_output_is_edited(files, tmp_path):
+    out, inp = files
+    side = tmp_path / "meta.json"
+    side.write_text("{}")
+    write_manifest(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+    assert is_current(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+    side.write_text('{"edited": true}')
+    assert not is_current(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+
+
+def test_manifest_stale_when_the_output_set_differs(files, tmp_path):
+    out, inp = files
+    side = tmp_path / "meta.json"
+    side.write_text("{}")
+    write_manifest(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+    assert not is_current(out, [inp], PARAMS, TOOLS)
+    assert not is_current(out, [inp], PARAMS, TOOLS, outputs=[out])
+
+
+def test_manifest_stale_when_a_secondary_output_is_deleted(files, tmp_path):
+    out, inp = files
+    side = tmp_path / "meta.json"
+    side.write_text("{}")
+    write_manifest(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+    side.unlink()
+    assert not is_current(out, [inp], PARAMS, TOOLS, outputs=[out, side])
+
+
+def test_write_manifest_raises_on_missing_output_and_writes_nothing(files, tmp_path):
+    out, inp = files
+    with pytest.raises(FileNotFoundError):
+        write_manifest(out, [inp], PARAMS, TOOLS, outputs=[out, tmp_path / "nope.json"])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["i.fasta", "o.csv"]

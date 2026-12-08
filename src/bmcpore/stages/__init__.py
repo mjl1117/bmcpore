@@ -25,6 +25,11 @@ Each stage module defines ``STAGE`` (its registry key, e.g. ``"02_align"``) and:
 * The manifest is written last and is the commit marker: a stage deletes the
   old manifest before replacing outputs, so a crash never leaves a manifest
   vouching for different bytes.
+* The manifest hashes the outputs as well as the inputs, so an artifact edited
+  after the stage ran is not current and the stage re-runs. A stage that writes
+  more than one artifact passes them all as ``outputs=`` to *both*
+  ``write_manifest`` and ``is_current``; the default (``None``) covers the
+  single primary output only.
 
 Adding a stage
 --------------

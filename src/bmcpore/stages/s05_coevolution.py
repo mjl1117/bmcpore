@@ -66,6 +66,16 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _outputs(out_dir: Path) -> list[Path]:
+    """Every artifact this stage writes, in the order the stage writes them.
+
+    All four are hashed into the manifest, so editing any of them -- including a
+    finite value in ``mi_apc.csv``, which changes none of the recomputed counts
+    below -- makes the stage re-run instead of serving the edited file as fresh.
+    """
+    return [out_dir / RAW, out_dir / APC, out_dir / PAIRS, out_dir / META]
+
+
 def _params(cfg: RegimeConfig) -> dict:
     return {"reference": cfg.protein.uniprot, "min_sequences": cfg.conservation.min_sequences,
             "top_n": TOP_N, "pore_positions": list(cfg.pore_positions), "wt_pdb": cfg.structure.wt_pdb}
@@ -144,10 +154,13 @@ def _measured(out_dir: Path) -> dict:
 def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str | None, dict | None]:
     """``(None, sidecar)`` if the outputs are current and agree with the sidecar, else ``(reason, None)``.
 
-    The manifest hashes inputs and parameters but never an output, so (as in stage 04) the sidecar's
-    SHA-256 joins the compared params and every count it reports is recomputed from the CSVs; a
-    CSV or sidecar edited after the fact is rebuilt rather than trusted. Any problem is "not
-    current", never an exception.
+    The manifest hashes all four outputs (see :func:`_outputs`), which is the check that catches a
+    finite-to-finite value edit. Two older defences are kept deliberately, as defence in depth: the
+    sidecar's SHA-256 joins the compared params, and every count the sidecar reports is recomputed
+    from the CSVs. Both are now redundant with the output hashes -- the sidecar is hashed as an
+    output too -- but they are tested and this is the one area where a drift bug has already
+    shipped; unifying them belongs to the Phase 2 stage convention. Any problem is "not current",
+    never an exception.
     """
     meta_path, out = out_dir / META, out_dir / PAIRS
     try:
@@ -159,7 +172,7 @@ def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str 
         return "sidecar is not a JSON object", None
     if not all((out_dir / n).exists() for n in (RAW, APC, PAIRS)):
         return "an output file is missing", None
-    if not is_current(out, inputs, {**params, "sidecar_sha256": digest}, {}):
+    if not is_current(out, inputs, {**params, "sidecar_sha256": digest}, {}, outputs=_outputs(out_dir)):
         return "output missing or inputs, parameters or sidecar changed", None
     try:
         actual = _measured(out_dir)
@@ -192,7 +205,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     """Compute MI and MI-APC; no-op when current. See ``bmcpore.stages`` for ``io``."""
     aln, meta_path = io.out_dir / ALIGNMENT, io.out_dir / ALIGN_META
     out, side_path = io.out_dir / PAIRS, io.out_dir / META
-    outputs = [io.out_dir / RAW, io.out_dir / APC, out, side_path]
+    outputs = _outputs(io.out_dir)
     inputs, params = [aln, meta_path], _params(cfg)
     min_seqs = cfg.conservation.min_sequences
 
@@ -272,6 +285,6 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     write_csv(outputs[1], _matrix_frame(apc, resnums, prov))
     write_csv(out, table, index=False)
     write_json(side_path, sidecar)
-    write_manifest(out, inputs, {**params, "sidecar_sha256": _sha256(side_path)}, {})
+    write_manifest(out, inputs, {**params, "sidecar_sha256": _sha256(side_path)}, {}, outputs=outputs)
     return StageResult(STAGE, outputs, skipped=False,
                        meta={**sidecar, "dry_run": False, "would_run": True, "rerun_reason": reason})

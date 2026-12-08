@@ -416,7 +416,8 @@ def test_s04_a_failed_selection_does_not_leave_a_manifest_vouching_for_old_outpu
         s04.run(make_cfg(quantile=1.0), StageIO(tmp_path))
     # the earlier, valid output may remain, but it is no longer current for the failed parameters
     assert is_current(tmp_path / "ssm_targets.csv", [tmp_path / "conservation.csv"],
-                      json.loads(manifest_path_for(tmp_path / "ssm_targets.csv").read_text())["params"], {}) is True
+                      json.loads(manifest_path_for(tmp_path / "ssm_targets.csv").read_text())["params"], {},
+                      outputs=[tmp_path / "ssm_targets.csv", tmp_path / "ssm_targets_meta.json"]) is True
     assert s04.run(make_cfg(quantile=1.0, max_frac=1.0), StageIO(tmp_path, dry_run=True)).meta["would_run"] is True
 
 

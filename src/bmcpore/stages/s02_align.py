@@ -5,6 +5,10 @@ Outputs: ``aligned.fasta`` and ``align_meta.json``. The sidecar always carries
 :func:`load_align_meta`, which refuses a sidecar without it rather than
 defaulting to ``False``.
 
+The manifest hashes both outputs, so an edited ``aligned.fasta`` or an edited
+``align_meta.json`` -- a hand-flipped ``fallback_used``, say -- makes the stage
+re-run rather than be served as current.
+
 Staleness and the aligner version: the manifest hashes the aligner name and
 version, so installing a different build re-runs the stage. If the version
 cannot be read it is recorded as ``"unknown"``, and ``"unknown"`` equals
@@ -99,7 +103,7 @@ def _dry_run(cfg: RegimeConfig, io: StageIO, inp: Path, out: Path, meta_path: Pa
     recorded = _recorded_tools(out)
     reason = "forced" if io.force else None
     if reason is None:
-        fresh = recorded is not None and is_current(out, [inp], params, recorded)
+        fresh = recorded is not None and is_current(out, [inp], params, recorded, outputs=[out, meta_path])
         try:
             sidecar = load_align_meta(meta_path)
         except (OSError, ValueError):
@@ -148,7 +152,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
 
     reason = "forced" if io.force else None
     if reason is None:
-        fresh = is_current(out, [inp], params, tools)
+        fresh = is_current(out, [inp], params, tools, outputs=[out, meta_path])
         try:
             sidecar = load_align_meta(meta_path)
         except (OSError, ValueError):
@@ -185,7 +189,8 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     invalidate(out)
     write_fasta(out, aligned)
     write_json(meta_path, meta)
-    write_manifest(out, [inp], params, {"aligner": meta["aligner"], "aligner_version": meta["aligner_version"]})
+    write_manifest(out, [inp], params, {"aligner": meta["aligner"], "aligner_version": meta["aligner_version"]},
+                   outputs=[out, meta_path])
     return StageResult(
         STAGE, [out, meta_path], skipped=False,
         meta={**meta, "dry_run": False, "would_run": True, "rerun_reason": reason},

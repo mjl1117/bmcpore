@@ -551,7 +551,8 @@ def test_s05_the_manifest_lists_both_input_files(tmp_path):
     s05.run(make_cfg(), StageIO(tmp_path))
     out = tmp_path / "top_coevolving_pairs.csv"
     assert is_current(out, [tmp_path / "aligned.fasta", tmp_path / "align_meta.json"],
-                      {**s05._params(make_cfg()), "sidecar_sha256": s05._sha256(tmp_path / "coevolution_meta.json")}, {})
+                      {**s05._params(make_cfg()), "sidecar_sha256": s05._sha256(tmp_path / "coevolution_meta.json")},
+                      {}, outputs=s05._outputs(tmp_path))
 
 
 # ── the canonical alignment ──────────────────────────────────────────────────
@@ -587,6 +588,37 @@ def test_s05_a_matrix_cell_blanked_after_the_fact_is_noticed_and_rebuilt(tmp_pat
     m.to_csv(tmp_path / "mi_apc.csv", index=False)
     res = s05.run(make_cfg(), StageIO(tmp_path))
     assert res.skipped is False and side(tmp_path)["n_nan_pairs"] == 0
+
+
+def test_s05_a_finite_apc_value_edited_after_the_fact_makes_the_stage_rerun(tmp_path):
+    """Ruling 53 end to end: 0.2 -> 0.9 changes no count, so only the output hash can catch it."""
+    write_align(tmp_path)
+    s05.run(make_cfg(), StageIO(tmp_path))
+    before = side(tmp_path)
+    m = pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num")
+    assert np.isfinite(m.loc[1, "2"])  # a finite cell edited to another finite value
+    m.loc[1, "2"] = 0.9
+    m.to_csv(tmp_path / "mi_apc.csv")
+    res = s05.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is False
+    # every recomputed count is unchanged, so the sidecar cross-check could not have seen this
+    assert {k: before[k] for k in ("n_nan_pairs", "n_top_pairs", "min_top_n_shared")} == \
+           {k: side(tmp_path)[k] for k in ("n_nan_pairs", "n_top_pairs", "min_top_n_shared")}
+    assert pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num").loc[1, "2"] != 0.9
+
+
+def test_s05_a_finite_apc_value_edited_in_the_pairs_table_makes_the_stage_rerun(tmp_path):
+    """The pairs table is an output too: n_top_pairs and min_top_n_shared are read from it, not recomputed."""
+    write_align(tmp_path)
+    s05.run(make_cfg(), StageIO(tmp_path))
+    t = pairs(tmp_path)
+    original = float(t.loc[0, "apc"])
+    t.loc[0, "apc"] = original + 0.5
+    t.to_csv(tmp_path / "top_coevolving_pairs.csv", index=False)
+    res = s05.run(make_cfg(), StageIO(tmp_path))
+    assert res.skipped is False
+    assert float(pairs(tmp_path).loc[0, "apc"]) == pytest.approx(original)
+
 
 
 # ── n_shared, the contact-skip reason, and the K37-S40 decomposition ─────────

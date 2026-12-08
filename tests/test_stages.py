@@ -448,7 +448,8 @@ def test_s02_unknown_aligner_version_is_never_treated_as_current(aln, homologs, 
     assert tools["aligner_version"] == "unknown"
     # the manifest on its own WOULD call this current: only the stage's guard forces the rerun
     params = {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 5000, "reference": "P0A1C7"}
-    assert is_current(tmp_path / "aligned.fasta", [homologs], params, tools) is True
+    assert is_current(tmp_path / "aligned.fasta", [homologs], params, tools,
+                      outputs=[tmp_path / "aligned.fasta", tmp_path / "align_meta.json"]) is True
     second = s02.run(make_cfg(), StageIO(tmp_path))
     assert second.skipped is False and aln.calls == 2
     assert "version" in second.meta["rerun_reason"]

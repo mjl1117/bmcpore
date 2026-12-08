@@ -80,8 +80,10 @@ def _sha256(path: Path) -> str:
 def _stale_reason(out: Path, meta_path: Path, inp: Path, params: dict) -> tuple[str | None, dict | None]:
     """``(None, sidecar)`` if the existing outputs are current and consistent, else ``(reason, None)``.
 
-    The manifest hashes the input CSV and the parameters but never an output, so two further
-    checks keep the stage from reporting something its artifact does not say:
+    The manifest hashes the input CSV, the parameters and both outputs (the table and the sidecar),
+    so an edit to either artifact forces a rerun. Two older checks are kept deliberately, as
+    defence in depth, and are now redundant with the output hashes; unifying them belongs to the
+    Phase 2 stage convention:
 
     * the sidecar's SHA-256 is part of the compared params, so editing any field of it forces a rerun;
     * the counts the sidecar reports are recomputed from ``ssm_targets.csv``, so a sidecar and a
@@ -97,7 +99,7 @@ def _stale_reason(out: Path, meta_path: Path, inp: Path, params: dict) -> tuple[
         return "output missing or sidecar missing or unreadable", None
     if not isinstance(side, dict):
         return "sidecar is not a JSON object", None
-    if not is_current(out, [inp], {**params, "sidecar_sha256": digest}, {}):
+    if not is_current(out, [inp], {**params, "sidecar_sha256": digest}, {}, outputs=[out, meta_path]):
         return "output missing or input, parameters or sidecar changed", None
     try:
         t = pd.read_csv(out)
@@ -172,6 +174,6 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     invalidate(out)
     write_csv(out, table, index=False)
     write_json(meta_path, sidecar)
-    write_manifest(out, [inp], {**params, "sidecar_sha256": _sha256(meta_path)}, {})
+    write_manifest(out, [inp], {**params, "sidecar_sha256": _sha256(meta_path)}, {}, outputs=[out, meta_path])
     return StageResult(STAGE, [out, meta_path], skipped=False,
                        meta={**sidecar, "dry_run": False, "would_run": True, "rerun_reason": reason})
