@@ -88,7 +88,9 @@ def test_T3_S40_is_the_modal_residue_among_pduA_gene_records(records, cfg):
     """The published claim concerns PduA ORTHOLOGS. The scope is the gene symbol (GN=pduA) and is
     asserted non-empty: a modal-residue test over an empty subset passes vacuously. (The free-text
     description is a worse scope: the 58 records it adds beyond GN=pduA are numbered copies
-    (pduA_N, 35) or locus-tagged records (23), none GN=pduJ, and read G 34 / S 18 at position 40.)"""
+    (pduA_N, 35) or locus-tagged records (23), none GN=pduJ, and read G 34 / S 18 / A 3 / N 1 / D 1 /
+    H 1 at position 40. Order of discovery: the description scope was tried FIRST and fails (G 43 /
+    S 42, n=102); the gene scope was adopted after seeing that, so it is a post hoc choice.)"""
     pdua = V.select_by_gene(records, "pduA")
     assert len(pdua) > 0, "the pduA subset is empty: the test would pass vacuously"
     assert len(pdua) < 0.25 * len(records), "the subset has grown to the whole family: scope was lost"
@@ -107,7 +109,7 @@ def test_T3_description_scope_is_reported_but_not_asserted(records, cfg):
     extra = [r for r in by_desc if r[0] not in gene]
     assert extra and not any("GN=pduJ" in h for h, _ in extra)  # the remainder is not PduJ-annotated
     # a measurement, not the hypothesis: the remainder is G-enriched, which is why it is not the scope
-    col = V.modal_residue_at(records, "P0A1C7", 40).column
+    col = V.modal_residue_at(records, cfg.protein.uniprot, 40).column
     from collections import Counter
     c = Counter(s[col] for _, s in extra)
     assert c["G"] > c["S"]
@@ -486,3 +488,88 @@ def test_every_pore_line_is_labelled_and_none_is_judged():
     lines = [ln for ln in r.stdout.splitlines() if "residue K37" in ln or "residue S40" in ln]
     assert len(lines) == 2 and all(ln.startswith("[reported, not asserted]") for ln in lines)
     assert not re.search(r"(PASS|FAIL).*(K37|S40)\s*:?\s*mutab", r.stdout)
+
+
+# ── parameters at non-default values (a default is what a broken implementation returns for free) ──
+
+def test_radius_changes_the_neighbour_count(tmp_path):
+    lines = [_atom(1, "CB", "ALA", "A", 1, (1, 0, 0)),
+             _atom(2, "C", "ALA", "B", 1, (1, 9.99, 0)),
+             _atom(3, "C", "ALA", "B", 2, (1, 11.0, 0))]
+    p = _write(tmp_path, lines)
+    count = lambda r: int(V.burial_from_pdb(p, "A", radius=r)["neighbour_count"].iloc[0])  # noqa: E731
+    assert (count(5.0), count(10.0), count(12.0)) == (1, 2, 3)
+
+
+def test_chain_selects_the_representative_atom_from_that_chain_only(tmp_path):
+    # chain B is listed FIRST and carries its own CB; both chains number residue 1
+    lines = [_atom(1, "CB", "ALA", "B", 1, (100, 0, 0)), _atom(2, "C", "ALA", "B", 2, (100, 1, 0)),
+             _atom(3, "C", "ALA", "B", 3, (100, 2, 0)),
+             _atom(4, "CB", "ALA", "A", 1, (0, 0, 0))]
+    p = _write(tmp_path, lines)
+    assert dict(V.burial_from_pdb(p, "A").values) == {1: 1}  # a chain-blind lookup would find B's CB first
+    assert dict(V.burial_from_pdb(p, "B").values) == {1: 3}  # and a non-first chain must be selectable
+
+
+def test_alpha_flips_the_verdict_in_both_directions():
+    base = dict(rho=-0.3, n=89, n_total=94, buried_mean=0.1, exposed_mean=0.3, n_buried=30, n_exposed=30)
+    res = V.BurialResult(**base, p=0.03, mw_p=0.03)
+    assert V.recovers_burial_signal(res) and not V.recovers_burial_signal(res, alpha=0.01)
+    res = V.BurialResult(**base, p=0.07, mw_p=0.07)
+    assert not V.recovers_burial_signal(res) and V.recovers_burial_signal(res, alpha=0.1)
+
+
+# ── the --make-burial numbering guard ──
+
+_ONE_TO_THREE = {v: k for k, v in V._THREE_TO_ONE.items()}
+
+
+def _make(tmp_path, residues):
+    """Run --make-burial on a toy chain A of ``residues`` = [(number, one-letter)]; return (proc, out)."""
+    lines = [_atom(i + 1, "CB", _ONE_TO_THREE[aa], "A", num, (3.0 * i, 0, 0)) for i, (num, aa) in enumerate(residues)]
+    pdb = _write(tmp_path, lines)
+    out = tmp_path / "burial.csv"
+    return _run("--make-burial", str(pdb), "--out", str(out)), out
+
+
+def test_make_burial_writes_when_the_numbering_matches_the_reference(tmp_path, records, cfg):
+    ref = V.reference_sequence(records, cfg.protein.uniprot)
+    r, out = _make(tmp_path, [(4, ref[3]), (5, ref[4])])
+    assert r.returncode == 0, r.stderr
+    assert out.exists() and "numbering checked" in r.stdout
+
+
+def test_make_burial_refuses_a_mismatch_in_range_and_writes_nothing(tmp_path, records, cfg):
+    ref = V.reference_sequence(records, cfg.protein.uniprot)
+    wrong = "A" if ref[3] != "A" else "G"
+    r, out = _make(tmp_path, [(4, wrong)])
+    assert r.returncode == 1 and "refusing to write" in r.stderr and "disagrees" in r.stderr
+    assert "Traceback" not in r.stderr and not out.exists()
+
+
+def test_make_burial_refuses_out_of_range_numbering_instead_of_crashing(tmp_path):
+    r, out = _make(tmp_path, [(200, "G"), (201, "G")])
+    assert r.returncode == 1 and "refusing to write" in r.stderr, r.stderr
+    assert "IndexError" not in r.stderr and "Traceback" not in r.stderr and not out.exists()
+    r, out = _make(tmp_path, [(0, "G")])  # below range as well
+    assert r.returncode == 1 and "refusing to write" in r.stderr and not out.exists()
+
+
+def test_run_checks_T3_survives_a_failure_in_the_reported_only_description_scope():
+    recs = [("P0A1C7 ref GN=pduA", "A" * 39 + "S"), ("tr|B|X d GN=pduA", "A" * 39 + "S")]
+    # no description names PduA here, so the reported figure is unavailable; T3 itself must still pass
+    checks = V.run_checks(recs, _toy_burial([1, 2, 3]), recs, "P0A1C7", "B", 40)
+    t3 = next(c for c in checks if c.id == "T3")
+    assert t3.passed and "unavailable" in t3.detail
+
+
+def test_make_burial_checks_numbering_against_the_alignment_it_is_given(tmp_path):
+    aln = tmp_path / "toy.fasta"
+    aln.write_text(">P0A1C7 toy reference\nGGGGG\n")  # residue 4 is G here, not the real reference's residue
+    pdb = _write(tmp_path, [_atom(1, "CA", "GLY", "A", 4, (0, 0, 0))])
+    out = tmp_path / "b.csv"
+    r = _run("--make-burial", str(pdb), "--out", str(out), "--alignment", str(aln))
+    assert r.returncode == 0 and out.exists(), r.stderr
+    out.unlink()
+    r = _run("--make-burial", str(pdb), "--out", str(out))  # default alignment: residue 4 is not G
+    assert r.returncode == 1 and not out.exists()

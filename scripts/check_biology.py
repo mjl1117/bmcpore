@@ -44,11 +44,12 @@ DEFAULT_CONFIG = ROOT / "configs" / "pdua.yaml"
 DEFAULT_PARALOG = "H9L478"  # PduJ
 
 
-def make_burial(pdb: Path, out: Path, cfg) -> int:
-    records = read_fasta(DEFAULT_ALIGNMENT)
+def make_burial(pdb: Path, out: Path, cfg, alignment: Path = DEFAULT_ALIGNMENT) -> int:
+    records = read_fasta(alignment)
     ref = V.reference_sequence(records, cfg.protein.uniprot)
     seq = V.pdb_chain_sequence(pdb, "A")
-    wrong = {n: (aa, ref[n - 1]) for n, aa in seq.items() if not 1 <= n <= len(ref) or ref[n - 1] != aa}
+    wrong = {n: (aa, ref[n - 1] if 1 <= n <= len(ref) else None)
+             for n, aa in seq.items() if not 1 <= n <= len(ref) or ref[n - 1] != aa}
     if wrong:
         print(f"refusing to write: the structure's numbering disagrees with the reference "
               f"(residue: structure, reference): {wrong}", file=sys.stderr)
@@ -74,7 +75,7 @@ def main(argv=None) -> int:
     if args.make_burial:
         if not args.out:
             ap.error("--make-burial requires --out")
-        return make_burial(args.make_burial, args.out, cfg)
+        return make_burial(args.make_burial, args.out, cfg, args.alignment)
 
     records = read_fasta(args.alignment)
     burial = V.read_burial(args.burial)
