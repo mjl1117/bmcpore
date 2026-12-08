@@ -125,10 +125,25 @@ def test_meta_records_admitted_fraction():
 
 def test_unobserved_positions_are_never_selected():
     df = make_df(50, unobserved=(7, 8, 9))
-    df.loc[[7, 8, 9], "mutability"] = 1.0  # even if a stale/garbage score claims maximal mutability
+    # A stale or hand-edited conservation.csv: observed=False, yet a finite maximal mutability and
+    # a standard reference residue. `observed` must be what excludes these rows, so re-arm both of
+    # the other two eligibility terms -- otherwise the test passes with `observed` deleted.
+    df.loc[[7, 8, 9], "mutability"] = 1.0
+    df.loc[[7, 8, 9], "ref_standard"] = True
+    assert (df.loc[[7, 8, 9], "gap_fraction"] < 0.5).all()  # the gap term does not exclude them either
     sel, _ = select_targets(df, TargetsCfg("quantile", 0.0, 1.0))
     assert sel["observed"].all()
     assert not {7, 8, 9} & set(sel.index)
+
+
+def test_observed_is_the_sole_guard_when_there_is_no_ref_standard_column():
+    """``ref_standard`` is optional (targets.py applies it only if present); ``observed`` is not."""
+    df = make_df(50, unobserved=(7, 8, 9)).drop(columns=["ref_standard"])
+    df.loc[[7, 8, 9], "mutability"] = 1.0
+    assert "ref_standard" not in df.columns
+    sel, meta = select_targets(df, TargetsCfg("quantile", 0.0, 1.0))
+    assert not {7, 8, 9} & set(sel.index)
+    assert meta["n_eligible"] == 47
 
 
 def test_nan_is_no_data_not_zero_and_is_not_counted_in_the_pool():

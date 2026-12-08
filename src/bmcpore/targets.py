@@ -55,6 +55,11 @@ def select_targets(
     the column is present) a standard reference residue. Eligible positions are ranked by
     mutability, descending, ties broken by residue number, so the result never depends on row order.
 
+    ``observed`` is not redundant with ``ref_standard``. ``ref_standard`` is optional, so on a table
+    without it ``observed`` is the only guard; and ``observed=False`` beside a finite mutability is
+    exactly the shape of a stale or hand-edited ``conservation.csv``, where the two columns no
+    longer agree.
+
     Returns
     -------
     ``(selected, meta)``: the selected rows in residue order, and ``{selection, quantile,
