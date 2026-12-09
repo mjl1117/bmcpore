@@ -42,20 +42,21 @@ def world(monkeypatch, tmp_path):
     placeholder = tmp_path / "rosetta" / "molfile_to_params.py"
     placeholder.parent.mkdir()
     placeholder.write_text("# placeholder, never executed\n")
-    w = SimpleNamespace(fetched=[], generated=[], fail_on=None, script=placeholder, revision=1)
+    w = SimpleNamespace(fetched=[], generated=[], fail_on=None, script=placeholder, revision=1, internal_name=None)
 
     def fetch(cid, dest):
         w.fetched.append(cid)
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / f"CID{cid}.sdf"
-        path.write_text(make_sdf(cid))
+        # The revision is in the bytes, so a refetch that replaced the cached SDF is visible in a snapshot.
+        path.write_text(make_sdf(cid).replace("$$$$", f"> <REV>\n{w.revision}\n\n$$$$"))
         return path
 
     def run(script, molfile, name, workdir):
         w.generated.append(name)
         if name == w.fail_on:
             raise RuntimeError(f"{name}: simulated failure")
-        (workdir / f"{name}.params").write_text(f"NAME {name}\nATOM O1 OH 0.1\nrev {w.revision}\n")
+        (workdir / f"{name}.params").write_text(f"NAME {w.internal_name or name}\nATOM A1 X 0.1\nATOM A2 X 0.1\nATOM A3 X 0.1\nrev {w.revision}\n")
         (workdir / f"{name}_0001.pdb").write_text("conformer\n")
 
     monkeypatch.setattr(s07, "fetch_pubchem_sdf", fetch)
@@ -144,7 +145,7 @@ def test_an_index_that_disagrees_with_a_params_file_is_rebuilt(cfg, world, tmp_p
     idx.write_text(json.dumps(data))
     from bmcpore.io import write_manifest
     out = tmp_path / "out" / "ligands"
-    write_manifest(idx, [out / "sdf" / f"CID{c}.sdf" for c in CIDS], s07._params(cfg), {},
+    write_manifest(idx, [out / "sdf" / f"CID{c}.sdf" for c in CIDS], s07._params(cfg, sha(world.script)), {},
                    outputs=[idx, *(out / f"{n}.params" for n in NAMES)])
     assert run(cfg, tmp_path).skipped is False
 
@@ -185,11 +186,13 @@ def test_a_failure_on_the_last_ligand_on_a_fresh_run_leaves_no_output_at_all(cfg
 def test_a_failed_forced_rerun_leaves_the_previous_outputs_and_manifest_untouched(cfg, world, tmp_path):
     run(cfg, tmp_path)
     out = tmp_path / "out" / "ligands"
-    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    snapshot = lambda: {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}  # noqa: E731
+    before = snapshot()
+    assert any(k.startswith("sdf/") for k in before)
     world.fail_on, world.revision = "PRP", 2
     with pytest.raises(RuntimeError, match="PRP: simulated"):
         run(cfg, tmp_path, force=True)
-    assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == before
+    assert snapshot() == before                  # including the cached SDFs, which the forced run refetched
     assert not [p for p in out.iterdir() if p.name.startswith(".")]
     world.fail_on = None
     assert run(cfg, tmp_path).skipped          # the old manifest still vouches for the old, intact outputs
@@ -202,6 +205,7 @@ def test_a_cid_with_no_3d_record_stops_the_stage_naming_it(cfg, world, monkeypat
             raise ligands.NoThreeDimensionalRecord(f"CID {cid}: simulated, no 3D record")
         dest.mkdir(parents=True, exist_ok=True)
         (dest / f"CID{cid}.sdf").write_text(make_sdf(cid))
+        return dest / f"CID{cid}.sdf"
     monkeypatch.setattr(s07, "fetch_pubchem_sdf", fetch)
     with pytest.raises(ligands.NoThreeDimensionalRecord, match="527"):
         run(cfg, tmp_path)
@@ -230,3 +234,28 @@ def test_a_crash_while_moving_params_into_place_leaves_no_manifest_vouching_for_
     with pytest.raises(OSError, match="disk full"):
         run(cfg, tmp_path, force=True)
     assert not manifest_path_for(idx).exists()      # 12PD.params is new, PRA.params is old: nothing may vouch for that
+
+
+def test_a_different_molfile_to_params_script_reruns_the_stage(cfg, world, tmp_path):
+    run(cfg, tmp_path)
+    world.generated.clear()
+    assert run(cfg, tmp_path).skipped
+    world.script.write_text("# a different release of the script\n")
+    res = run(cfg, tmp_path)
+    assert not res.skipped and world.generated == NAMES
+    assert res.meta["ligands"]["PRA"]["molfile_to_params_sha256"] == sha(world.script)
+
+
+def test_a_dry_run_judges_the_script_by_the_recorded_hash_without_probing(cfg, world, monkeypatch, tmp_path):
+    run(cfg, tmp_path)
+    monkeypatch.setattr(s07, "find_molfile_to_params", lambda: (_ for _ in ()).throw(AssertionError("probed")))
+    res = run(cfg, tmp_path, dry_run=True)
+    assert res.skipped and res.meta["would_run"] is False
+
+
+def test_params_whose_residue_name_was_truncated_stop_the_stage_and_write_nothing(cfg, world, tmp_path):
+    world.internal_name = "12P"   # simulated: a script that cut the four-character name to three
+    with pytest.raises(RuntimeError, match="'12P', but '12PD' was requested"):
+        run(cfg, tmp_path)
+    out = tmp_path / "out" / "ligands"
+    assert not (out / "params_index.json").exists() and not list(out.glob("*.params"))

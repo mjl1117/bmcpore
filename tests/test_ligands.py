@@ -157,12 +157,17 @@ def script(monkeypatch, tmp_path):
     return path
 
 
-def fake_runner(monkeypatch, writes=("{name}.params", "{name}_0001.pdb"), calls=None):
+def params_body(name, n_atoms=3, *, internal_name=None):
+    """The parts of a params file the check reads: a NAME line and one ATOM line per atom (three here, as in make_sdf)."""
+    return f"NAME {internal_name or name}\n" + "".join(f"ATOM A{i} X 0.0\n" for i in range(n_atoms)) + "ATOM_ALIAS A0 ALIAS\n"
+
+
+def fake_runner(monkeypatch, writes=("{name}.params", "{name}_0001.pdb"), calls=None, **body):
     def run(script, molfile, name, workdir):
         if calls is not None:
             calls.append((script, molfile, name, workdir))
         for w in writes:
-            (workdir / w.format(name=name)).write_text(f"params body for {name}\n")
+            (workdir / w.format(name=name)).write_text(params_body(name, **body))
     monkeypatch.setattr(ligands, "_run_molfile_to_params", run)
 
 
@@ -177,7 +182,7 @@ def test_generate_params_moves_the_results_into_out_dir_and_leaves_no_temp(scrip
     fake_runner(monkeypatch, calls=calls)
     out = tmp_path / "out"
     p = generate_params(molfile(tmp_path), "12PD", out)
-    assert p == out / "12PD.params" and p.read_text() == "params body for 12PD\n"
+    assert p == out / "12PD.params" and p.read_text() == params_body("12PD")
     assert sorted(x.name for x in out.iterdir()) == ["12PD.params", "12PD_0001.pdb"]
     (called_script, called_mol, name, workdir), = calls
     assert (called_script, name) == (script, "12PD")
@@ -193,6 +198,37 @@ def test_a_failed_generation_leaves_nothing_behind(script, monkeypatch, tmp_path
     with pytest.raises(RuntimeError, match="boom"):
         generate_params(molfile(tmp_path), "12PD", out)
     assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("body, match", [
+    ({"internal_name": "12P"}, r"names its residue '12P', but '12PD' was requested"),
+    ({"n_atoms": 2}, r"defines 2 atoms, but the molfile it came from has 3"),
+    ({"n_atoms": 4}, r"defines 4 atoms, but the molfile it came from has 3"),
+])
+def test_params_that_are_not_the_requested_residue_are_refused_and_leave_nothing(script, monkeypatch, tmp_path, body, match):
+    fake_runner(monkeypatch, **body)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError, match=match):
+        generate_params(molfile(tmp_path), "12PD", out)
+    assert list(out.iterdir()) == []
+
+
+def test_params_with_no_name_line_are_refused(script, monkeypatch, tmp_path):
+    def run(script, molfile, name, workdir):
+        (workdir / f"{name}.params").write_text("ATOM A0 X 0.0\nATOM A1 X 0.0\nATOM A2 X 0.0\n")
+    monkeypatch.setattr(ligands, "_run_molfile_to_params", run)
+    with pytest.raises(RuntimeError, match="names its residue None"):
+        generate_params(molfile(tmp_path), "12PD", tmp_path / "out")
+
+
+def test_a_relative_molfile_path_reaches_the_script_as_an_absolute_one(script, monkeypatch, tmp_path):
+    """The script runs with cwd = a temp dir, so a relative path would no longer point at the molfile."""
+    calls = []
+    fake_runner(monkeypatch, calls=calls)
+    molfile(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    generate_params(Path("ligand.mol"), "12PD", tmp_path / "out")
+    assert calls[0][1].is_absolute() and calls[0][1] == (tmp_path / "ligand.mol").resolve()
 
 
 def test_a_script_that_succeeds_without_writing_params_is_an_error_and_leaves_nothing(script, monkeypatch, tmp_path):
@@ -237,13 +273,14 @@ def test_the_real_subprocess_seam_passes_the_name_and_molfile_and_runs_in_the_wo
     """Runs the real ``_run_molfile_to_params`` against a script WRITTEN HERE, a stand-in that records its
     argv and cwd. It is not Rosetta's script and says nothing about what that script accepts."""
     stand_in = tmp_path / "stand_in.py"
+    record = tmp_path / "argv.txt"  # an absolute path inside tmp_path: nothing is written relative to the cwd
     stand_in.write_text("import os, sys\n"
-                        "open('argv.txt', 'w').write('\\n'.join(sys.argv[1:]) + '\\n' + os.getcwd())\n")
+                        f"open({str(record)!r}, 'w').write('\\n'.join(sys.argv[1:]) + '\\n' + os.getcwd())\n")
     work = tmp_path / "work"
     work.mkdir()
     mol = tmp_path / "x.mol"
     ligands._run_molfile_to_params(stand_in, mol, "PRA", work)
-    args = (work / "argv.txt").read_text().split("\n")
+    args = record.read_text().split("\n")
     assert args[:3] == ["-n", "PRA", "--clobber"] and args[3] == str(mol)
     assert Path(args[4]).resolve() == work.resolve()
 
@@ -252,6 +289,14 @@ def test_a_nonzero_exit_from_the_script_is_a_runtime_error_carrying_its_stderr(t
     stand_in = tmp_path / "bad.py"
     stand_in.write_text("import sys\nprint('unrecognised atom type', file=sys.stderr)\nsys.exit(3)\n")
     with pytest.raises(RuntimeError, match=r"exited 3.*unrecognised atom type"):
+        ligands._run_molfile_to_params(stand_in, tmp_path / "x.mol", "PRA", tmp_path)
+
+
+def test_a_script_that_outlives_its_timeout_is_a_runtime_error(monkeypatch, tmp_path):
+    stand_in = tmp_path / "slow.py"
+    stand_in.write_text("import time\ntime.sleep(10)\n")
+    monkeypatch.setattr(ligands, "_RUN_TIMEOUT", 0.5)
+    with pytest.raises(RuntimeError, match="did not finish within 0.5 s"):
         ligands._run_molfile_to_params(stand_in, tmp_path / "x.mol", "PRA", tmp_path)
 
 

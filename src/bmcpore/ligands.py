@@ -14,7 +14,8 @@ the user's own ``$ROSETTA`` and raises :class:`~bmcpore.rosetta.session.RosettaU
 the instructions, when it is absent. That error is left to propagate; it is not rewrapped and there
 is no fallback. Nothing in this module imports PyRosetta.
 
-Generated params files are gitignored (``*.params``); only a CID and hashes are ever recorded.
+Generated params files are gitignored (``*.params``); the index the stage writes records only a CID
+and hashes.
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ USER_AGENT = f"bmcpore/{__version__}"
 _TIMEOUT = (10, 120)  # (connect, read) seconds
 _RUN_TIMEOUT = 300    # seconds for one molfile_to_params.py run
 _NAME = re.compile(r"[A-Za-z0-9]{1,4}")
+_PARAMS_NAME = re.compile(r"^NAME[ \t]+(\S+)", re.M)
+_PARAMS_ATOM = re.compile(r"^ATOM[ \t]", re.M)  # not ATOM_ALIAS, which has no space after ATOM
 
 
 class NoThreeDimensionalRecord(ValueError):
@@ -172,6 +175,24 @@ def _run_molfile_to_params(script: Path, molfile: Path, name: str, workdir: Path
                            f"{(proc.stderr or proc.stdout).strip()[-500:]}")
 
 
+def check_params(params: Path, name: str, n_atoms: int) -> None:
+    """Open ``params`` and refuse it if it is not the residue that was asked for.
+
+    Its ``NAME`` line must equal ``name`` (a script that truncates a four-character name to three
+    would otherwise yield a params file that defines a different residue than the index claims) and
+    it must define ``n_atoms`` atoms, the count in the molfile it came from. ``RuntimeError`` names
+    both values of whichever disagrees.
+    """
+    text = Path(params).read_text(encoding="utf-8", errors="replace")
+    m = _PARAMS_NAME.search(text)
+    found = m.group(1) if m else None
+    if found != name:
+        raise RuntimeError(f"{name}: the params file names its residue {found!r}, but {name!r} was requested")
+    n = len(_PARAMS_ATOM.findall(text))
+    if n != n_atoms:
+        raise RuntimeError(f"{name}: the params file defines {n} atoms, but the molfile it came from has {n_atoms}")
+
+
 def generate_params(molfile: Path, name: str, out_dir: Path) -> Path:
     """Generate ``out_dir / "<name>.params"`` (and the conformer files beside it) from ``molfile``.
 
@@ -179,12 +200,14 @@ def generate_params(molfile: Path, name: str, out_dir: Path) -> Path:
     :class:`~bmcpore.rosetta.session.RosettaUnavailable` before anything is run or written.
     Generation happens in a temporary directory inside ``out_dir`` and the results are moved into
     place only once the script has succeeded and produced ``<name>.params``; a failure leaves
-    ``out_dir`` exactly as it was. Returns the params path.
+    ``out_dir`` exactly as it was. The params are opened and checked against ``name`` and the
+    molfile's atom count (:func:`check_params`) before anything is moved. Returns the params path.
     """
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise ValueError(f"invalid ligand name {name!r}: expected one to four letters or digits")
     script = find_molfile_to_params()
     molfile, out_dir = Path(molfile), Path(out_dir)
+    n_atoms = molfile_atom_count(molfile)
     out_dir.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=out_dir))
     try:
@@ -193,6 +216,7 @@ def generate_params(molfile: Path, name: str, out_dir: Path) -> Path:
         if work / f"{name}.params" not in produced or (work / f"{name}.params").stat().st_size == 0:
             raise RuntimeError(f"{name}: molfile_to_params.py succeeded but wrote no {name}.params "
                                f"(it wrote: {[p.name for p in produced] or 'nothing'})")
+        check_params(work / f"{name}.params", name, n_atoms)
         for p in produced:
             os.replace(p, out_dir / p.name)
     finally:
