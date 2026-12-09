@@ -62,7 +62,7 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 |---|---|---|---|
 | `network` | 6 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef | they need the internet and a UniRef release that still returns what the test expects. A default run must work offline. |
 | `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
-| `rosetta` | 13 | thirteen in `tests/test_rosetta_variants.py` that run a real packing protocol | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
+| `rosetta` | 13 | thirteen in `tests/test_rosetta_variants.py`: eight run a real packing protocol, and five need a real pose, packer task or score function without packing anything. The rest of that file — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — is pure and runs by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
 
 The count at the end of a default run reads `N passed, 20 deselected`.
 
@@ -89,8 +89,8 @@ The last line reads `N passed, 20 deselected` (no skips when `muscle` and `clust
 `PATH`). `N` grows with the suite; the deselected count is the stable part, and
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave
-`6 passed`. A second snapshot the same day, once the `rosetta` marker existed, gave
-`681 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`.
+`6 passed`. A later snapshot (2026-12-09), once the `rosetta` marker existed, gave
+`691 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`.
 
-The `rosetta` tests need no network and no committed structure: the assembly they score is built in
-memory from the PduA sequence, because no PDB file is committed here.
+The `rosetta` tests need no network and no committed structure: the assembly they score is built
+in memory from the PduA sequence, because no PDB file is committed here.

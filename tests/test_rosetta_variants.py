@@ -1,10 +1,12 @@
 """One scoring function for the baseline and the mutant.
 
-Two kinds of test live here. The pure ones need no PyRosetta: ddG's sign convention and its NaN
-behaviour, the seed derivation, the residue lookup (which reads PDB numbering and nothing else),
-and the fact that the module imports without a licence. The rest are marked ``rosetta``: they run
-a real packing protocol and are deselected by default, because PyRosetta is licensed and is not
-installed everywhere (see ``docs/testing.md``).
+Two kinds of test live here, and as much as possible is in the first kind. The pure ones need no
+PyRosetta: ddG's sign convention and its NaN behaviour, which trial is kept, the seed derivation,
+the residue lookup (which reads PDB numbering and nothing else), and — through a stand-in pose —
+the invariant this whole module exists for, that a baseline and a mutant come from one call. Those
+run in a default offline run. The rest are marked ``rosetta`` because they need a real pose, a real
+packer task or a real score, and PyRosetta is licensed and is not installed everywhere
+(see ``docs/testing.md``).
 
 The fixture assembly is built in memory, not read from a committed structure: no PDB file is
 committed here, and the real prepared assembly is stage 06's output. It is a six-fold ring of
@@ -122,27 +124,36 @@ def test_an_amino_acid_that_is_not_canonical_is_refused():
 
 
 class _NumberedPose:
-    """Just enough pose for the pure paths: PDB chain letters and residue numbers, 1..n per chain.
+    """Just enough pose for the pure paths: chain letter, author number, insertion code, polymer.
 
     ``find_equivalent_residues`` reads nothing else off a pose, which is why it can be tested with
-    no licence at all. Everything that touches coordinates or energies is marked ``rosetta``.
+    no licence at all — including the cases a real crystal structure supplies and a clean fixture
+    does not. ``extra`` appends residues as ``(chain, number, icode, is_protein)``, so a test can
+    add an insertion code, a duplicated author number or a water in a scored chain.
     """
 
-    def __init__(self, chains, n_residues):
-        self._chain = [ch for ch in chains for _ in range(n_residues)]
-        self._number = [i for _ in chains for i in range(1, n_residues + 1)]
+    def __init__(self, chains, n_residues, extra=()):
+        self._res = [(ch, n, " ", True) for ch in chains for n in range(1, n_residues + 1)]
+        self._res.extend(extra)
 
     def total_residue(self):
-        return len(self._chain)
+        return len(self._res)
 
     def pdb_info(self):
         return self
 
     def chain(self, i):
-        return self._chain[i - 1]
+        return self._res[i - 1][0]
 
     def number(self, i):
-        return self._number[i - 1]
+        return self._res[i - 1][1]
+
+    def icode(self, i):
+        return self._res[i - 1][2]
+
+    def residue(self, i):
+        protein = self._res[i - 1][3]
+        return SimpleNamespace(is_protein=lambda: protein)
 
 
 def test_the_residues_come_back_in_the_order_the_chains_were_asked_for():
@@ -163,6 +174,90 @@ def test_a_pose_with_no_pdb_numbering_is_refused_rather_than_guessed_at():
 def test_an_empty_chain_set_is_refused():
     with pytest.raises(ValueError, match="chains is empty"):
         find_equivalent_residues(_NumberedPose("ABC", 10), 4, [])
+
+
+def test_an_insertion_code_does_not_answer_to_the_plain_number():
+    """``40A`` is a different residue from ``40`` and must not be mistaken for it."""
+    pose = _NumberedPose("AB", 10, extra=[("A", 4, "A", True)])
+    assert find_equivalent_residues(pose, 4, ["A", "B"]) == [4, 14]
+
+
+def test_a_duplicated_author_number_is_refused_not_resolved_to_the_first():
+    """Author numbering is not a key. Two residues answering to one number is a fixture fault."""
+    pose = _NumberedPose("AB", 10, extra=[("A", 4, " ", True)])
+    with pytest.raises(PositionNotFound, match="chain A has 2 residues numbered 4") as e:
+        find_equivalent_residues(pose, 4, ["A", "B"])
+    assert "4, 21" in str(e.value)  # both pose indices, so the fault can be found
+
+
+def test_a_water_carrying_the_number_is_not_mistaken_for_the_residue():
+    pose = _NumberedPose("AB", 10, extra=[("A", 4, " ", False)])
+    assert find_equivalent_residues(pose, 4, ["A", "B"]) == [4, 14]
+
+
+def test_a_chain_whose_only_match_is_a_het_residue_is_refused():
+    pose = _NumberedPose("AB", 10, extra=[("C", 4, " ", False)])
+    with pytest.raises(PositionNotFound, match=r"chain\(s\) C"):
+        find_equivalent_residues(pose, 4, ["A", "C"])
+
+
+@pytest.mark.parametrize("totals,expected", [
+    ((float("nan"), -118.0, -119.0, -117.0), (-119.0, 12.0)),
+    ((-120.0, -118.0, -119.0, float("nan")), (-120.0, 10.0)),
+])
+def test_a_failed_trial_is_skipped_wherever_it_falls(totals, expected):
+    """A plain minimum would let a NaN first trial poison the variant and a NaN last trial vanish.
+
+    Same facts, two answers, decided by trial order. The kept total is the lowest trial that
+    produced a number, whichever position the failure is in.
+    """
+    assert variants._keep_best([(x, 10.0 + i) for i, x in enumerate(totals)]) == expected
+
+
+def test_a_variant_whose_every_trial_failed_has_no_score():
+    nan = float("nan")
+    total, fa_rep = variants._keep_best([(nan, nan), (nan, 4.0)])
+    assert math.isnan(total) and math.isnan(fa_rep)
+    assert total != 0.0  # 0.0 would read as a measured zero
+
+
+def test_the_wild_type_baseline_and_a_mutant_come_from_the_same_call(monkeypatch):
+    """The invariant this module exists for, so it runs in a default offline run.
+
+    The stand-in pose is enough: what is being pinned is that both calls reach one function with
+    one protocol, one radius and one chain set. That S is the wild type at 40 in the real assembly
+    is established by ``test_the_fixture_is_the_assembly_the_tests_assume``.
+    """
+    calls = []
+
+    def recording(**kwargs):
+        calls.append(SimpleNamespace(**kwargs))
+        return VariantScore(total=0.0, fa_rep=0.0, trials=(0.0,))
+
+    monkeypatch.setattr(variants, "init_session", lambda protocol: None)
+    monkeypatch.setattr(variants, "_run_protocol", recording)
+    pose = _NumberedPose(CHAINS, 94)
+    score_variant(pose, 40, "S", CHAINS, PROTOCOL)  # the baseline
+    score_variant(pose, 40, "Q", CHAINS, PROTOCOL)  # the mutant
+    assert len(calls) == 2
+    assert calls[0].protocol is calls[1].protocol is PROTOCOL  # the object, not an equal copy
+    assert calls[0].radius == calls[1].radius == PROTOCOL.repack_radius
+    assert calls[0].chains == calls[1].chains == CHAINS
+    assert calls[0].resnums == calls[1].resnums
+    assert (calls[0].target_aa, calls[1].target_aa) == ("S", "Q")  # the only difference
+
+
+def test_a_position_absent_from_the_structure_raises_naming_it(monkeypatch):
+    monkeypatch.setattr(variants, "init_session", lambda protocol: None)
+    with pytest.raises(PositionNotFound, match="999"):
+        score_variant(_NumberedPose(CHAINS, 94), 999, "A", CHAINS, PROTOCOL)
+
+
+def test_a_position_missing_from_only_one_chain_names_that_chain():
+    """The failure must name the chain, not just the position: a subset is never scanned."""
+    with pytest.raises(PositionNotFound, match=r"chain\(s\) Z") as e:
+        find_equivalent_residues(_NumberedPose(CHAINS, 94), 40, [*CHAINS, "Z"])
+    assert "40" in str(e.value)
 
 
 def test_scoring_initialises_the_session_with_the_protocol_it_is_about_to_use(monkeypatch):
@@ -268,36 +363,62 @@ def test_a_variant_scored_against_itself_has_zero_ddg(pose):
 
 
 @pytest.mark.rosetta
-def test_the_wild_type_baseline_and_a_mutant_come_from_the_same_call(monkeypatch, pose):
-    calls = []
+def test_the_command_line_rotamer_flags_reach_the_packer_task(pose):
+    """``init_session`` passes ``-ex1 -ex2``, but a TaskFactory ignores the command line unless told.
 
-    def recording(**kwargs):
-        calls.append(SimpleNamespace(**kwargs))
-        return VariantScore(total=0.0, fa_rep=0.0, trials=(0.0,))
+    Asked of the task rather than of a rotamer count, and for a buried position: extra chi sampling
+    is gated on burial (``extrachi_cutoff``, 18 neighbours by default), so on a fixture that buries
+    nothing the built rotamer set is the same either way while the protocol is still wrong. The
+    task-level sample level is the signal that does not depend on the fixture's geometry.
+    """
+    from pyrosetta.rosetta.core.pack.task import ExtraRotSample
 
-    monkeypatch.setattr(variants, "_run_protocol", recording)
-    score_variant(pose, 40, "S", CHAINS, PROTOCOL)  # baseline: S is wild type at 40
-    score_variant(pose, 40, "Q", CHAINS, PROTOCOL)
-    assert len(calls) == 2
-    assert calls[0].protocol is calls[1].protocol is PROTOCOL  # the object, not an equal copy
-    assert calls[0].radius == calls[1].radius == PROTOCOL.repack_radius
-    assert calls[0].chains == calls[1].chains == CHAINS
-    assert calls[0].resnums == calls[1].resnums
-    assert (calls[0].target_aa, calls[1].target_aa) == ("S", "Q")  # the only difference
-
-
-@pytest.mark.rosetta
-def test_a_position_absent_from_the_structure_raises_naming_it(pose):
-    with pytest.raises(PositionNotFound, match="999"):
-        score_variant(pose, 999, "A", CHAINS, PROTOCOL)
+    resnums = find_equivalent_residues(pose, 40, CHAINS)
+    tf, _ = variants._task_factory(resnums, "Q", PROTOCOL.repack_radius)
+    task = tf.create_task_and_apply_taskoperations(pose)
+    restype = pose.residue(resnums[0]).type()
+    level = task.residue_task(resnums[0]).extrachi_sample_level
+    assert level(True, 1, restype) == ExtraRotSample.EX_ONE_STDDEV  # -ex1
+    assert level(True, 2, restype) == ExtraRotSample.EX_ONE_STDDEV  # -ex2
 
 
 @pytest.mark.rosetta
-def test_a_position_missing_from_only_one_chain_names_that_chain(pose):
-    """The failure must name the chain, not just the position: a subset is never scanned."""
-    with pytest.raises(PositionNotFound, match="chain\\(s\\) Z") as e:
-        find_equivalent_residues(pose, 40, [*CHAINS, "Z"])
-    assert "40" in str(e.value)
+def test_reading_the_command_line_does_not_widen_what_the_task_may_change(pose):
+    """``InitializeFromCommandline`` is pushed first, so the restrictions after it still bite."""
+    resnums = find_equivalent_residues(pose, 40, CHAINS)
+    tf, shell = variants._task_factory(resnums, "Q", PROTOCOL.repack_radius)
+    task = tf.create_task_and_apply_taskoperations(pose)
+    every = range(1, pose.total_residue() + 1)
+    in_shell = shell.apply(pose)
+
+    assert [i for i in every if task.design_residue(i)] == resnums  # only the target positions
+    allowed = [r.name1() for r in task.residue_task(resnums[0]).allowed_residue_types()]
+    assert allowed == ["Q"]
+    packing = [i for i in every if task.pack_residue(i)]
+    assert packing and all(in_shell[i] for i in packing)  # nothing outside the shell moves
+    assert set(resnums) <= set(packing)
+    neighbours = [i for i in packing if i not in resnums]
+    assert neighbours, "no neighbour in the shell: the assertion below would be vacuous"
+    assert not any(task.design_residue(i) for i in neighbours)
+
+
+@pytest.mark.rosetta
+def test_sidechains_are_free_inside_the_shell_and_fixed_outside(pose):
+    """The chi half of the move map: freezing every sidechain would leave the protocol silent."""
+    resnums = find_equivalent_residues(pose, 40, CHAINS)
+    _, shell = variants._task_factory(resnums, "Q", PROTOCOL.repack_radius)
+    in_shell = shell.apply(pose)
+    every = range(1, pose.total_residue() + 1)
+    expected = [i for i in every if in_shell[i]]
+    assert resnums[0] in expected and 1 not in expected
+
+    fixed_bb = variants._move_map(pose, in_shell, False)
+    assert [i for i in every if fixed_bb.get_chi(i)] == expected
+    assert not any(fixed_bb.get_bb(i) for i in every)
+
+    free_bb = variants._move_map(pose, in_shell, True)
+    assert [i for i in every if free_bb.get_chi(i)] == expected
+    assert [i for i in every if free_bb.get_bb(i)] == expected
 
 
 @pytest.mark.rosetta

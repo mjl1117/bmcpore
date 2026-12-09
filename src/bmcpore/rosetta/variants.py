@@ -15,6 +15,12 @@ Two further invariants are load-bearing:
 * **The seed is the only source of randomness.** Each trial reseeds Rosetta's generators from a
   seed derived deterministically from ``protocol.seed``, so a rerun of the same protocol reproduces
   the same trajectories and a different seed genuinely explores different ones.
+* **The command-line packer flags reach the packer.** ``init_session`` starts PyRosetta with
+  ``-ex1 -ex2``, but a ``TaskFactory`` does not read the command line unless it is told to:
+  without ``InitializeFromCommandline`` the task reports ``NO_EXTRA_CHI_SAMPLES`` and the finer
+  rotamer sampling the config advertises never happens. Extra sampling is gated on burial, so this
+  changes nothing on an exposed position and everything on a buried one — which is where the pore
+  residues this project scans are.
 
 PyRosetta is licensed and is not shipped with bmcpore, so it is imported lazily, inside the
 functions that need it; this module imports with no licence present.
@@ -22,6 +28,7 @@ functions that need it; this module imports with no licence present.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from math import isnan
 
 from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore
 from bmcpore.rosetta.session import init_session
@@ -62,6 +69,15 @@ def _trial_seeds(protocol: ScoreProtocol) -> tuple[int, ...]:
     )
 
 
+def _blank_icode(info, i) -> bool:
+    """True when pose residue ``i`` carries no PDB insertion code.
+
+    ``40A`` is a different residue from ``40`` and must not answer to it.
+    """
+    code = info.icode(i)
+    return not (code is None or str(code).strip())
+
+
 def find_equivalent_residues(
     pose, residue_num: int, chains: Sequence[str]
 ) -> list[int]:
@@ -70,7 +86,12 @@ def find_equivalent_residues(
     ``residue_num`` is read against the pose's PDB numbering, so it means the same thing as the
     position printed in a structure viewer. Reads the pose only; nothing here modifies it.
 
-    Raises ``PositionNotFound`` naming the position and every chain that lacks it.
+    The position resolves only when **exactly one** residue in each chain answers to it: one
+    protein residue carrying that author number with a blank insertion code. Author numbering in a
+    real crystal structure is not a key — 3NGK has waters, alternate conformations and het records
+    like any other — so taking the first match would quietly score a different residue than the one
+    asked for. Anything else raises ``PositionNotFound`` naming the position and what went wrong:
+    which chains lack it, and which chains answer to it more than once.
     """
     if not chains:
         raise ValueError("chains is empty: there would be no residue to score")
@@ -80,32 +101,58 @@ def find_equivalent_residues(
             f"the pose carries no PDB numbering, so residue {residue_num} cannot be located in "
             f"chains {', '.join(chains)}"
         )
-    found: dict[str, int] = {}
+    found: dict[str, list[int]] = {c: [] for c in chains}
     for i in range(1, pose.total_residue() + 1):
-        if info.number(i) == residue_num:
-            chain = info.chain(i)
-            if chain in chains and chain not in found:
-                found[chain] = i
-    missing = [c for c in chains if c not in found]
-    if missing:
+        if info.number(i) != residue_num:
+            continue
+        chain = info.chain(i)
+        if chain not in found:
+            continue
+        if not _blank_icode(info, i):
+            continue  # an insertion code: 40A is not residue 40
+        if not pose.residue(i).is_protein():
+            continue  # a water, ion or ligand that happens to carry this number is not it
+        found[chain].append(i)
+
+    missing = [c for c in chains if not found[c]]
+    ambiguous = {c: v for c, v in found.items() if len(v) > 1}
+    if missing or ambiguous:
+        faults = []
+        if missing:
+            faults.append(
+                f"no protein residue numbered {residue_num} with a blank insertion code in "
+                f"chain(s) {', '.join(missing)}"
+            )
+        if ambiguous:
+            faults.append("; ".join(
+                f"chain {c} has {len(v)} residues numbered {residue_num} "
+                f"(pose indices {', '.join(str(i) for i in v)})"
+                for c, v in sorted(ambiguous.items())
+            ))
         raise PositionNotFound(
-            f"residue {residue_num} is not in the structure: no residue numbered {residue_num} "
-            f"in chain(s) {', '.join(missing)}. Positions are reference numbering over ungapped "
-            f"reference residues and the structure's author numbering need not agree; check the "
-            f"prepared structure rather than scoring a different residue."
+            f"residue {residue_num} does not resolve to exactly one residue per chain: "
+            f"{'; '.join(faults)}. Positions are reference numbering over ungapped reference "
+            f"residues and the structure's author numbering need not agree; fix the prepared "
+            f"structure rather than scoring a different residue."
         )
-    return [found[c] for c in chains]
+    return [found[c][0] for c in chains]
 
 
-def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None:
-    """Mutate every residue in ``resnums`` to ``target_aa`` and relax the shell around them.
+def _task_factory(resnums, target_aa, radius):
+    """The packer task for this variant, and the shell selector it was built from.
 
-    Modifies ``pose`` in place, so callers hand it a copy they own. Every equivalent chain is
-    mutated in one packing run: the assembly stays symmetric, and the score is the assembly's.
+    ``InitializeFromCommandline`` is what makes the ``-ex1 -ex2`` that ``init_session`` passed to
+    PyRosetta reach the task at all: without it the task reports ``NO_EXTRA_CHI_SAMPLES`` and the
+    finer rotamer sampling the config advertises never happens. It is pushed first as a matter of
+    order — packer operations only ever tighten, so nothing after it can be loosened by it. That
+    ordering is a convention rather than a necessity: pushing it last was measured to give the same
+    task on this Rosetta build, extra chi sampling included. Either way it widens nothing the
+    restrictions set: the target positions are designed to ``target_aa`` alone, the rest of the
+    shell is repack-only, and nothing outside the shell moves.
     """
-    from pyrosetta.rosetta.core.kinematics import MoveMap  # noqa: PLC0415 - lazy: licensed
-    from pyrosetta.rosetta.core.pack.task import TaskFactory  # noqa: PLC0415
+    from pyrosetta.rosetta.core.pack.task import TaskFactory  # noqa: PLC0415 - lazy: licensed
     from pyrosetta.rosetta.core.pack.task.operation import (  # noqa: PLC0415
+        InitializeFromCommandline,
         OperateOnResidueSubset,
         PreventRepackingRLT,
         RestrictAbsentCanonicalAASRLT,
@@ -117,10 +164,6 @@ def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None
         NotResidueSelector,
         ResidueIndexSelector,
     )
-    from pyrosetta.rosetta.protocols.minimization_packing import (  # noqa: PLC0415
-        MinMover,
-        PackRotamersMover,
-    )
 
     target = ResidueIndexSelector(",".join(str(r) for r in resnums))
     shell = NeighborhoodResidueSelector(target, radius, True)  # True: keep the focus residues in
@@ -128,6 +171,7 @@ def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None
     designed = RestrictAbsentCanonicalAASRLT()
     designed.aas_to_keep(target_aa)
     tf = TaskFactory()
+    tf.push_back(InitializeFromCommandline())
     # Packer restrictions only ever accumulate, so the repack-only operation must not touch the
     # target positions: restricted to repacking they could never be designed to target_aa, and the
     # "mutation" would silently be a repack of the wild type.
@@ -138,17 +182,62 @@ def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None
     )
     tf.push_back(OperateOnResidueSubset(designed, target))
     tf.push_back(OperateOnResidueSubset(PreventRepackingRLT(), NotResidueSelector(shell)))
+    return tf, shell
+
+
+def _move_map(pose, in_shell, backbone: bool):
+    """Sidechains free inside the shell; backbone free there too only when the protocol asks.
+
+    Nothing outside the shell moves either way: the score has to be comparable between a baseline
+    and a mutant, and a global relaxation would make it a different measurement each time.
+    """
+    from pyrosetta.rosetta.core.kinematics import MoveMap  # noqa: PLC0415 - lazy: licensed
+
+    mm = MoveMap()
+    for i in range(1, pose.total_residue() + 1):
+        inside = bool(in_shell[i])
+        mm.set_chi(i, inside)
+        mm.set_bb(i, inside and backbone)
+    return mm
+
+
+def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None:
+    """Mutate every residue in ``resnums`` to ``target_aa`` and relax the shell around them.
+
+    Modifies ``pose`` in place, so callers hand it a copy they own. Every equivalent chain is
+    mutated in one packing run: the assembly stays symmetric, and the score is the assembly's.
+    """
+    from pyrosetta.rosetta.protocols.minimization_packing import (  # noqa: PLC0415 - lazy
+        MinMover,
+        PackRotamersMover,
+    )
+
+    tf, shell = _task_factory(resnums, target_aa, radius)
     packer = PackRotamersMover(sfxn)
     packer.task_factory(tf)
     packer.apply(pose)
 
-    inside = shell.apply(pose)
-    mm = MoveMap()
-    for i in range(1, pose.total_residue() + 1):
-        in_shell = bool(inside[i])
-        mm.set_chi(i, in_shell)
-        mm.set_bb(i, in_shell and protocol.backbone_minimization)
+    mm = _move_map(pose, shell.apply(pose), protocol.backbone_minimization)
     MinMover(mm, sfxn, "lbfgs_armijo_nonmonotone", 0.01, True).apply(pose)
+
+
+def _keep_best(scored: Sequence[tuple[float, float]]) -> tuple[float, float]:
+    """The ``(total, fa_rep)`` of the lowest-scoring trial that produced a number.
+
+    NaN semantics, chosen so that which trial failed cannot change the answer. A trial whose total
+    is NaN produced no data, so it is not a candidate — but it does not destroy the trials that
+    did produce data either. Taking the plain minimum would make a NaN in the first trial poison
+    the variant and a NaN in the last trial vanish, which is the same protocol reporting two
+    different things for the same facts.
+
+    When no trial produced a number the variant has no score at all and both values are NaN, never
+    0.0. The NaN stays in the reported ``trials`` tuple, where ``trial_spread`` turns it into NaN
+    in turn, so a failed trial is visible downstream rather than silently dropped.
+    """
+    usable = [pair for pair in scored if not isnan(pair[0])]
+    if not usable:
+        return (float("nan"), float("nan"))
+    return min(usable, key=lambda pair: pair[0])
 
 
 def _run_protocol(pose, resnums, target_aa, radius, chains, protocol) -> VariantScore:
@@ -169,19 +258,17 @@ def _run_protocol(pose, resnums, target_aa, radius, chains, protocol) -> Variant
     sfxn = pyrosetta.create_score_function(protocol.score_function)
     fa_rep_weight = sfxn.get_weight(ScoreType.fa_rep)
 
-    totals: list[float] = []
-    best: tuple[float, float] | None = None
+    scored: list[tuple[float, float]] = []
     for seed in _trial_seeds(protocol):
         pyrosetta.rosetta.basic.random.init_random_generators(seed, "mt19937")
         trial = pose.clone()
         _pack_and_minimize(trial, resnums, target_aa, radius, protocol, sfxn)
-        total = sfxn(trial)
-        fa_rep = trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight
-        totals.append(total)
-        if best is None or total < best[0]:
-            best = (total, fa_rep)
-    assert best is not None  # _trial_seeds refuses n_trials < 1, so the loop ran
-    return VariantScore(total=best[0], fa_rep=best[1], trials=tuple(totals))
+        scored.append((
+            sfxn(trial),
+            trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight,
+        ))
+    total, fa_rep = _keep_best(scored)
+    return VariantScore(total=total, fa_rep=fa_rep, trials=tuple(t for t, _ in scored))
 
 
 def score_variant(

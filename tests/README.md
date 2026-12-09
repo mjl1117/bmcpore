@@ -36,5 +36,5 @@ it look like evidence for the hypothesis it was never testing.
 | `test_directory_docs.py` | That every directory has a README naming the files actually in it |
 | `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
 | `test_rosetta_session.py` | PyRosetta install discovery and one-time init, against a faked install; plus the package-wide no-hardcoded-path check |
-| `test_rosetta_variants.py` | One scoring function for baseline and mutant: ddG's sign convention and NaN rule, the seed derivation, and — marked `rosetta` — the real packing protocol against an assembly built in memory |
+| `test_rosetta_variants.py` | One scoring function for baseline and mutant. Pure and in the default run: the one-function invariant itself, ddG's sign convention and NaN rule, which trial is kept, the seed derivation, and the residue lookup against a stand-in pose. Marked `rosetta`: the packer task, the move map and the real packing protocol, against an assembly built in memory |
 | `fixtures/` | Small hand-written inputs |
