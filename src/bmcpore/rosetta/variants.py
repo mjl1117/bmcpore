@@ -266,6 +266,22 @@ def _conclude(scored: Sequence[tuple[float, float]], best_pose, on_best: Callabl
     return VariantScore(total=total, fa_rep=fa_rep, trials=tuple(t for t, _ in scored))
 
 
+def _run_trials(seeds: Sequence[int], one_trial: Callable, on_best: Callable | None) -> VariantScore:
+    """Run ``one_trial(seed) -> (pose, total, fa_rep)`` for each seed and conclude.
+
+    The whole of the loop ``_run_protocol`` runs, with the Rosetta work passed in, so the wiring of
+    the running-best pose is exercised by tests without PyRosetta and is not restated there.
+    """
+    scored: list[tuple[float, float]] = []
+    best_pose = None
+    for seed in seeds:
+        trial, total, fa_rep = one_trial(seed)
+        scored.append((total, fa_rep))
+        if on_best is not None:
+            best_pose = _running_best(scored, trial, best_pose)
+    return _conclude(scored, best_pose, on_best)
+
+
 def _run_protocol(
     pose, resnums, target_aa, radius, chains, protocol, on_best: Callable | None = None
 ) -> VariantScore:
@@ -291,19 +307,13 @@ def _run_protocol(
     sfxn = pyrosetta.create_score_function(protocol.score_function)
     fa_rep_weight = sfxn.get_weight(ScoreType.fa_rep)
 
-    scored: list[tuple[float, float]] = []
-    best_pose = None
-    for seed in _trial_seeds(protocol):
+    def one_trial(seed):
         pyrosetta.rosetta.basic.random.init_random_generators(seed, "mt19937")
         trial = pose.clone()
         _pack_and_minimize(trial, resnums, target_aa, radius, protocol, sfxn)
-        scored.append((
-            sfxn(trial),
-            trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight,
-        ))
-        if on_best is not None:
-            best_pose = _running_best(scored, trial, best_pose)
-    return _conclude(scored, best_pose, on_best)
+        return trial, sfxn(trial), trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight
+
+    return _run_trials(_trial_seeds(protocol), one_trial, on_best)
 
 
 def score_variant(

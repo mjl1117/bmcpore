@@ -238,12 +238,10 @@ def test_a_variant_whose_every_trial_failed_has_no_score():
 
 
 def _drive(totals):
-    """The loop in ``_run_protocol`` with fake trials: each trial is its own label, fa_rep is 10 + index."""
-    scored, best, handed = [], None, []
-    for k, total in enumerate(totals):
-        scored.append((total, 10.0 + k))
-        best = variants._running_best(scored, f"trial-{k}", best)
-    return variants._conclude(scored, best, handed.append), handed
+    """``_run_trials`` itself, with fake trials: each trial is its own label, fa_rep is 10 + index."""
+    handed = []
+    results = {k: (f"trial-{k}", t, 10.0 + k) for k, t in enumerate(totals)}
+    return variants._run_trials(range(len(totals)), results.__getitem__, handed.append), handed
 
 
 @pytest.mark.parametrize("totals,winner", [

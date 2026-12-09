@@ -270,8 +270,22 @@ def _drop_a_residue(text):
     return "\n".join(ln for ln in text.splitlines() if not (ln.startswith("ATOM") and ln[21] == "F" and ln[22:26] == "   9")) + "\n"
 
 
-@pytest.mark.parametrize("rewrite", [_renumber_chain_f, _relabel_chain_f, _drop_a_residue],
-                         ids=["renumbered", "relabelled", "residue lost"])
+def _add_an_insertion_code(text):
+    done = []
+
+    def fix(ln):
+        if ln.startswith("ATOM") and ln[21] == "F" and ln[22:26] == "  12":
+            done.append(1)
+            return ln[:26] + "A" + ln[27:]
+        return ln
+
+    out = "\n".join(fix(ln) for ln in text.splitlines()) + "\n"
+    assert done, "the fake dump must actually have set an insertion code"
+    return out
+
+
+@pytest.mark.parametrize("rewrite", [_renumber_chain_f, _relabel_chain_f, _drop_a_residue, _add_an_insertion_code],
+                         ids=["renumbered", "relabelled", "residue lost", "insertion code added"])
 def test_a_dump_that_changes_chains_or_numbering_is_refused_and_commits_nothing(rcsb, tmp_path, monkeypatch, rewrite):
     """The guard that stands between a Rosetta dump and every downstream stage's residue addressing."""
     with pytest.raises(RuntimeError, match="changed the chains or their residue numbering"):
