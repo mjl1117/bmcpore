@@ -182,6 +182,23 @@ def test_an_insertion_code_does_not_answer_to_the_plain_number():
     assert find_equivalent_residues(pose, 4, ["A", "B"]) == [4, 14]
 
 
+def test_a_pose_that_reports_no_insertion_code_at_all_still_resolves():
+    """An absent insertion code means a blank one, as ``_blank_icode``'s docstring says.
+
+    PyRosetta returns a character, so only a stand-in pose reaches this — and a stand-in that
+    returned ``None`` was being told every one of its residues carried an insertion code, so the
+    lookup found none of them and raised for a position that was plainly there. The lookup is
+    deliberately written to need nothing but chain, number, icode and ``is_protein()``, which
+    invites exactly this shape of stand-in.
+    """
+
+    class NoneIcode(_NumberedPose):
+        def icode(self, i):
+            return None
+
+    assert find_equivalent_residues(NoneIcode("AB", 10), 4, ["A", "B"]) == [4, 14]
+
+
 def test_a_duplicated_author_number_is_refused_not_resolved_to_the_first():
     """Author numbering is not a key. Two residues answering to one number is a fixture fault."""
     pose = _NumberedPose("AB", 10, extra=[("A", 4, " ", True)])
@@ -384,7 +401,12 @@ def test_the_command_line_rotamer_flags_reach_the_packer_task(pose):
 
 @pytest.mark.rosetta
 def test_reading_the_command_line_does_not_widen_what_the_task_may_change(pose):
-    """``InitializeFromCommandline`` is pushed first, so the restrictions after it still bite."""
+    """Reading the command line must not loosen what the three restricting operations set.
+
+    The operation is pushed first by convention, not by requirement: on this Rosetta build pushing
+    it last was measured to give the same task, extra chi sampling included. So this test is about
+    the task that comes out, not about the order it was built in.
+    """
     resnums = find_equivalent_residues(pose, 40, CHAINS)
     tf, shell = variants._task_factory(resnums, "Q", PROTOCOL.repack_radius)
     task = tf.create_task_and_apply_taskoperations(pose)

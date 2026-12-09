@@ -90,7 +90,7 @@ The last line reads `N passed, 20 deselected` (no skips when `muscle` and `clust
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave
 `6 passed`. A later snapshot (2026-12-09), once the `rosetta` marker existed, gave
-`691 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`.
+`692 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`.
 
 The `rosetta` tests need no network and no committed structure: the assembly they score is built
 in memory from the PduA sequence, because no PDB file is committed here.

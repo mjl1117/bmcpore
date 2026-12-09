@@ -75,7 +75,7 @@ def _blank_icode(info, i) -> bool:
     ``40A`` is a different residue from ``40`` and must not answer to it.
     """
     code = info.icode(i)
-    return not (code is None or str(code).strip())
+    return code is None or not str(code).strip()
 
 
 def find_equivalent_residues(
