@@ -56,15 +56,15 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 ## What the default run deselects
 
 `pyproject.toml` sets the default `addopts` to
-`-q -m 'not network and not slow and not rosetta'`. Twenty tests are deselected:
+`-q -m 'not network and not slow and not rosetta'`. Twenty-seven tests are deselected:
 
 | marker | count | what | why it is not in the default run |
 |---|---|---|---|
-| `network` | 6 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef | they need the internet and a UniRef release that still returns what the test expects. A default run must work offline. |
+| `network` | 8 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef, and two in `tests/test_structure.py` that fetch from RCSB | they need the internet, a UniRef release that still returns what the test expects, and RCSB still serving 3NGK's assembly as six models. A default run must work offline. |
 | `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
-| `rosetta` | 13 | thirteen in `tests/test_rosetta_variants.py`: eight run a real packing protocol, and five need a real pose, packer task or score function without packing anything. The rest of that file — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — is pure and runs by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
+| `rosetta` | 18 | sixteen in `tests/test_rosetta_variants.py`: nine run a real packing protocol, and seven need a real pose, packer task or score function without packing anything; one in `tests/test_structure.py` and one in `tests/test_stage_06.py`, which revert a crystallised mutation on that same in-memory assembly. The rest of `tests/test_rosetta_variants.py` — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — is pure and runs by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
 
-The count at the end of a default run reads `N passed, 20 deselected`.
+The count at the end of a default run reads `N passed, 27 deselected`.
 
 Run them explicitly (a later `-m` overrides the default):
 
@@ -78,14 +78,14 @@ The byte-for-byte comparison holds only for the MUSCLE build recorded in
 `inputs/pdua/PROVENANCE.md` (5.3 on macOS arm64). On another build or platform a mismatch is an
 aligner difference, not a corrupt committed file; the conservation figures are the portable check.
 
-The six network tests passed at commit `fa6fe33`, and again (6 passed in 11 s) on the day the CLI and
+The six UniProt network tests passed at commit `fa6fe33`, and again (6 passed in 11 s) on the day the CLI and
 worked example were added. They depend on UniProt being reachable and on the cluster still being
 roughly what the tests assume; a failure there on a machine with no route to UniProt is an
 environment fact, not a regression, and nothing in the offline suite stands in for them.
 
 ## What a green default run looks like
 
-The last line reads `N passed, 20 deselected` (no skips when `muscle` and `clustalo` are on
+The last line reads `N passed, 27 deselected` (no skips when `muscle` and `clustalo` are on
 `PATH`). `N` grows with the suite; the deselected count is the stable part, and
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave

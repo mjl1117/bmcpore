@@ -1,7 +1,7 @@
 # tests/
 
-Offline by default. Twenty tests are deselected: six marked `network`, one marked `slow`, and
-thirteen marked `rosetta`, which need the user's own PyRosetta licence and install.
+Offline by default. Twenty-seven tests are deselected: eight marked `network`, one marked `slow`, and
+eighteen marked `rosetta`, which need the user's own PyRosetta licence and install.
 `docs/testing.md` has the counts, how to run them, and how to run the suite when pytest and
 Biopython live in different conda environments.
 
@@ -37,4 +37,6 @@ it look like evidence for the hypothesis it was never testing.
 | `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
 | `test_rosetta_session.py` | PyRosetta install discovery and one-time init, against a faked install; plus the package-wide no-hardcoded-path check |
 | `test_rosetta_variants.py` | One scoring function for baseline and mutant. Pure and in the default run: the one-function invariant itself, ddG's sign convention and NaN rule, which trial is kept, the seed derivation, and the residue lookup against a stand-in pose. Marked `rosetta`: the packer task, the move map and the real packing protocol, against an assembly built in memory |
+| `test_structure.py` | Cleaning an assembly to protein-only chains (six models of chain A become chains A to F), chain verification, the RCSB fetch against a faked `requests.get`, and back-mutations against a stand-in pose. Every assembly is generated into `tmp_path`: no structure is committed, and `*.pdb` and `*.pdb1` are gitignored on purpose. Marked `network`: the two that really reach RCSB. Marked `rosetta`: one back-mutation on a real pose |
+| `test_stage_06.py` | Stage 06 end to end against a locally generated assembly: chain refusals before anything is written, the no-op, `--force` and `--dry-run` contract, and one `rosetta` test that reverts a mutation on a real pose |
 | `fixtures/` | Small hand-written inputs |

@@ -15,6 +15,7 @@ The package. Modules are split by responsibility; the pipeline stages that compo
 | `targets.py` | Rank-based target selection and its vacuity guard |
 | `coevolution.py` | Mutual information with the average-product correction |
 | `validation.py` | Published residue claims and the evidence tag for each |
+| `structure.py` | Fetching the RCSB assembly, cleaning it to protein-only chains, verifying them against the config, and reverting crystallised mutations through the scoring primitive |
 | `io/` | Idempotence and resume helpers |
 | `rosetta/` | The Rosetta scoring protocol and the PyRosetta-backed scoring and docking modules |
 | `stages/` | One module per pipeline stage, plus the registry |

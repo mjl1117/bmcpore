@@ -246,8 +246,8 @@ def side(out_dir):
     return json.loads((out_dir / "coevolution_meta.json").read_text())
 
 
-def test_stage_05_is_registered_last_in_pipeline_order():
-    assert list(STAGES)[-1] == "05_coevolution" and STAGES["05_coevolution"] is s05.run
+def test_stage_05_is_registered_in_pipeline_order():
+    assert list(STAGES).index("05_coevolution") == 4 and STAGES["05_coevolution"] is s05.run
 
 
 def test_s05_writes_three_outputs_a_sidecar_and_a_manifest_last(tmp_path):

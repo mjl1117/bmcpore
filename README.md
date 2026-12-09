@@ -55,10 +55,11 @@ reported in Rosetta Commons forum guidance to come with the download rather than
 separate form, but sources conflict and older University of Washington pages still describe a form. Confirm the current terms on the official download page rather
 than relying on this paragraph.
 
-Nothing in this repository as it currently stands requires PyRosetta — stages 01–05 are pure
-sequence and coordinate analysis using numpy, pandas, scipy and Biopython. The `rosetta:` block in
-each config is reserved for the ddG stages described under *What is not here yet*, and no stage
-currently in the repository reads it. If you add those stages, the licence is yours to obtain.
+Stages 01–05 need no PyRosetta: they are pure sequence and coordinate analysis using numpy, pandas,
+scipy and Biopython. Stage 06 needs it only when the config lists `structure.back_mutations` (PduJ's
+5D6V is the K25A crystal); PduA has none and prepares its structure without a licence. The `rosetta:`
+block in each config is read by stage 06 for those back-mutations and is otherwise reserved for the
+ddG stages described under *What is not here yet*. The licence is yours to obtain.
 
 ## Install
 
@@ -69,8 +70,8 @@ pip install -e '.[dev]'
 pytest
 ```
 
-636 tests, offline by default. Network tests are marked and deselected (`pytest -m network`, 6
-tests, hits UniProt); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
+636 tests, offline by default. Network tests are marked and deselected (`pytest -m network`, 8
+tests, hits UniProt and RCSB); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
 (`pytest -m slow`, about four minutes). `docs/testing.md` covers the environments in detail,
 including how to run the suite when pytest and Biopython live in different conda environments.
 
@@ -153,7 +154,7 @@ conservation row, and makes the CLI prefix the affected stage line with `DEGRADE
 
 ## Pipeline architecture
 
-Five stages, run individually or in order:
+Six stages, run individually or in order:
 
 ```bash
 bmcpore stages                                        # list them in execution order
@@ -176,6 +177,7 @@ with `out/pdua/aligned.fasta is missing; run 02_align first`.
 | `03_conservation` | Per-position Shannon entropy, mutability, conservation, relative entropy | `conservation.csv` |
 | `04_select_targets` | Ranks by mutability and selects the top quantile for saturation scanning | `ssm_targets.csv` |
 | `05_coevolution` | Mutual information with average-product correction (MI-APC) | `mi_apc.csv`, `top_coevolving_pairs.csv` |
+| `06_prepare_structure` | Fetches the RCSB biological assembly (network), cleans it to six protein chains, verifies them against the config, then applies `back_mutations` | `prepared.pdb`, `prepared_meta.json` |
 
 Two properties hold for every stage:
 
@@ -282,7 +284,7 @@ that the numbers are biologically right. If the alignment is ever regenerated, t
 
 ## What is not here yet
 
-- **Stages 06 onward do not exist.** The PyRosetta ddG stages, the saturation scan itself and the
+- **Stages 07 onward do not exist.** The PyRosetta ddG stages, the saturation scan itself and the
   ligand-aware scoring are planned and unwritten. The `rosetta:` and `ligands:` config blocks are
   reserved for them.
 - **There is no Snakefile.** Stage ordering and currency are enforced by the registry and the

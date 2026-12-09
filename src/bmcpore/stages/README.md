@@ -17,3 +17,4 @@ registry entry.
 | `s03_conservation.py` | The per-position conservation table |
 | `s04_select_targets.py` | Rank-based selection of the positions to scan |
 | `s05_coevolution.py` | The MI-APC matrix and the top coevolving pairs |
+| `s06_prepare_structure.py` | The RCSB assembly cleaned to six verified chains, with the configured back-mutations applied |

@@ -600,3 +600,55 @@ def test_fa_rep_is_the_weighted_term_of_the_trial_that_was_kept(pose):
     assert s.total == pytest.approx(kept[0])
     assert s.fa_rep == pytest.approx(kept[1] * weight)
     assert s.fa_rep != pytest.approx(kept[1])  # the unweighted term would not be comparable
+
+
+@pytest.mark.rosetta
+def test_on_best_hands_over_the_pose_of_the_trial_whose_total_was_kept(pose):
+    """A caller that must build the mutant gets the structure the reported score describes."""
+    import pyrosetta
+
+    received = []
+    before = pose.sequence()
+    s = score_variant(pose, 40, "W", CHAINS, PROTOCOL, on_best=received.append)
+    assert len(received) == 1
+    best = received[0]
+    assert pose.sequence() == before  # still the caller's pose that is untouched
+    assert [best.residue(r).name1() for r in find_equivalent_residues(best, 40, CHAINS)] == ["W"] * len(CHAINS)
+    # The handed-over pose scores what was reported, not some other trial's total. The reported
+    # total is that of a pose minimised in place, so a re-score of its coordinates agrees to
+    # rounding.
+    sfxn = pyrosetta.create_score_function(PROTOCOL.score_function)
+    assert sfxn(best) == pytest.approx(s.total, abs=1e-6)
+    assert s.total == min(s.trials)
+
+
+@pytest.mark.rosetta
+def test_on_best_is_not_called_when_no_trial_produced_a_score(pose, monkeypatch):
+    """With no number there is no best trial; handing over a NaN trial's pose would be a lie."""
+    monkeypatch.setattr(variants, "_pack_and_minimize", lambda *a, **k: None)
+    monkeypatch.setattr(variants, "_keep_best", lambda scored: (float("nan"), float("nan")))
+    called = []
+    s = score_variant(pose, 40, "W", CHAINS, PROTOCOL, on_best=called.append)
+    assert called == []
+    assert math.isnan(s.total)
+
+
+@pytest.mark.rosetta
+def test_on_best_hands_over_the_trial_that_was_kept_not_the_first_or_the_last(pose, monkeypatch):
+    """Which trial wins is made explicit: the second scores lowest, so only the right pose passes."""
+    import pyrosetta
+
+    totals = iter([-1.0, -9.0, -4.0, -2.0])
+
+    def sfxn(trial):
+        return next(totals)  # one score per trial, in order
+
+    sfxn.get_weight = lambda term: 1.0
+    monkeypatch.setattr(pyrosetta, "create_score_function", lambda name: sfxn)
+    trials = []
+    monkeypatch.setattr(variants, "_pack_and_minimize", lambda trial, *a, **k: trials.append(trial))
+    received = []
+    s = score_variant(pose, 40, "W", CHAINS, PROTOCOL, on_best=received.append)
+    assert len(trials) == PROTOCOL.n_trials == 4
+    assert s.total == -9.0
+    assert received[0] is trials[1]

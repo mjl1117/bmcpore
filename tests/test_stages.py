@@ -48,7 +48,8 @@ def make_cfg(length=30, cluster="UniRef50_P0A1C7", aligner=None, fallback=False,
 # ── registry and the io argument ──────────────────────────────────────────────
 
 def test_registry_lists_stages_in_order_and_each_is_callable():
-    assert list(STAGES) == ["01_fetch_homologs", "02_align", "03_conservation", "04_select_targets", "05_coevolution"]
+    assert list(STAGES) == ["01_fetch_homologs", "02_align", "03_conservation", "04_select_targets", "05_coevolution",
+                           "06_prepare_structure"]
     assert STAGES["01_fetch_homologs"] is s01.run
     assert STAGES["02_align"] is s02.run
 
