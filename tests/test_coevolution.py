@@ -17,6 +17,7 @@ from bmcpore.fasta import read_fasta, write_fasta
 from bmcpore.io import is_current
 from bmcpore.stages import STAGES, StageIO, manifest_path_for
 from bmcpore.stages import s05_coevolution as s05
+from bmcpore.stages import s06_prepare_structure as s06
 
 from .conftest import CONFIGS, ROOT
 
@@ -666,7 +667,10 @@ def test_s05_a_pairs_n_shared_edited_after_the_fact_is_noticed(tmp_path):
 def test_s05_contact_skip_reason_says_why_not_merely_that_it_was_skipped(tmp_path):
     write_align(tmp_path)
     reason = s05.run(make_cfg(), StageIO(tmp_path)).meta["contact_skipped_reason"]
-    assert "stage 06" in reason and "numbering" in reason and "contact_vs_apc.csv" in reason
+    assert "contact_vs_apc.csv" in reason and "numbering" in reason and "unvalidated" in reason
+    # names stage 06's real output, and makes no claim about that stage being absent
+    assert s06.STAGE in reason and s06.OUTPUT in reason
+    assert "not exist" not in reason and "WT_" not in reason
 
 
 def _k37_s40(path, all_columns=False):

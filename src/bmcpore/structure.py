@@ -231,8 +231,8 @@ def clean_assembly(raw: Path, dest: Path) -> CleanReport:
 # Chains
 # --------------------------------------------------------------------------------------------
 
-def assembly_chains(pdb: Path) -> list[str]:
-    """Protein chain identifiers in ``pdb``, in order of first appearance.
+def chain_residues(pdb: Path) -> dict[str, list[tuple[int, str, str]]]:
+    """Each protein chain's residues as ``(author number, insertion code, residue name)``, in file order.
 
     Only ``ATOM`` records count, so a chain that holds nothing but ligand or water is not a protein
     chain. A file with several ``MODEL`` records raises ``ValueError``: its chain letters name
@@ -240,7 +240,7 @@ def assembly_chains(pdb: Path) -> list[str]:
     chain ``A``), so reading them would report a hexamer as one chain. Clean it first with
     :func:`clean_assembly`.
     """
-    chains: dict[str, None] = {}
+    chains: dict[str, list[tuple[int, str, str]]] = {}
     n_models = 0
     for line in Path(pdb).read_text(encoding="utf-8").splitlines():
         rec = _record(line)
@@ -252,8 +252,16 @@ def assembly_chains(pdb: Path) -> list[str]:
                     f"not the assembly's chains. Run clean_assembly on it first."
                 )
         elif rec == "ATOM":
-            chains.setdefault(line[21], None)
-    return list(chains)
+            key = (int(line[22:26]), line[26].strip(), line[17:20].strip())
+            residues = chains.setdefault(line[21], [])
+            if not residues or residues[-1] != key:
+                residues.append(key)
+    return chains
+
+
+def assembly_chains(pdb: Path) -> list[str]:
+    """Protein chain identifiers in ``pdb``, in order of first appearance (see :func:`chain_residues`)."""
+    return list(chain_residues(pdb))
 
 
 def verify_chains(found: Sequence[str], configured: Sequence[str], n_chains: int) -> None:
@@ -280,6 +288,30 @@ def verify_chains(found: Sequence[str], configured: Sequence[str], n_chains: int
             f"{'; '.join(faults)}. Structure chains: {', '.join(found) or 'none'}. "
             f"Configured equivalent_chains: {', '.join(configured)}; n_chains: {n_chains}."
         )
+
+
+def verify_chain_content(
+    residues: dict[str, list[tuple[int, str, str]]], chains: Sequence[str], positions: Sequence[int]
+) -> None:
+    """Raise :class:`ChainMismatch` unless the equivalent chains hold the same amount of structure.
+
+    :func:`verify_chains` establishes which chains exist; this establishes that they are whole.
+    Nothing in an assembly file requires its models to be copies of one another, so a truncated
+    chain F would otherwise pass: the equivalent chains must have equal residue counts, and every
+    configured position must resolve to exactly one residue (blank insertion code) in every one of
+    them. Per-chain counts are in the message.
+    """
+    counts = {c: len(residues.get(c, [])) for c in chains}
+    faults = []
+    if len(set(counts.values())) > 1:
+        faults.append("the equivalent chains hold different numbers of residues ("
+                      + ", ".join(f"{c}: {n}" for c, n in counts.items()) + ")")
+    for pos in positions:
+        bad = [c for c in chains if sum(1 for n, i, _ in residues.get(c, []) if n == pos and not i) != 1]
+        if bad:
+            faults.append(f"position {pos} is not exactly one residue (blank insertion code) in chain(s) {', '.join(bad)}")
+    if faults:
+        raise ChainMismatch("; ".join(faults) + ". The assembly is not a set of whole copies, so nothing was scanned.")
 
 
 # --------------------------------------------------------------------------------------------

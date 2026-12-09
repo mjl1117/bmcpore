@@ -70,7 +70,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-636 tests, offline by default. Network tests are marked and deselected (`pytest -m network`, 8
+The suite is offline by default. Network tests are marked and deselected (`pytest -m network`, 9
 tests, hits UniProt and RCSB); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
 (`pytest -m slow`, about four minutes). `docs/testing.md` covers the environments in detail,
 including how to run the suite when pytest and Biopython live in different conda environments.

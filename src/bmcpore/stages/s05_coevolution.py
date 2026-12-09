@@ -45,6 +45,8 @@ from bmcpore.stages.s02_align import META as ALIGN_META
 from bmcpore.stages.s02_align import OUTPUT as ALIGNMENT
 from bmcpore.stages.s02_align import STAGE as ALIGN_STAGE
 from bmcpore.stages.s02_align import load_align_meta
+from bmcpore.stages.s06_prepare_structure import OUTPUT as STRUCTURE
+from bmcpore.stages.s06_prepare_structure import STAGE as STRUCTURE_STAGE
 
 STAGE = "05_coevolution"
 RAW, APC, PAIRS, META = "mi_raw.csv", "mi_apc.csv", "top_coevolving_pairs.csv", "coevolution_meta.json"
@@ -78,13 +80,13 @@ def _outputs(out_dir: Path) -> list[Path]:
 
 def _params(cfg: RegimeConfig) -> dict:
     return {"reference": cfg.protein.uniprot, "min_sequences": cfg.conservation.min_sequences,
-            "top_n": TOP_N, "pore_positions": list(cfg.pore_positions), "wt_pdb": cfg.structure.wt_pdb}
+            "top_n": TOP_N, "pore_positions": list(cfg.pore_positions)}
 
 
-def _contact_reason(cfg: RegimeConfig) -> str:
-    return (f"contact_vs_apc.csv is not written: the structure {cfg.structure.wt_pdb} is produced by stage 06 (structure preparation), "
-            "which does not exist in this repository yet, so the file is absent, and the mapping from PDB residue numbering to "
-            "reference numbering is unvalidated, so distances computed now could be silently misassigned")
+def _contact_reason() -> str:
+    return (f"contact_vs_apc.csv is not written: the structure is stage {STRUCTURE_STAGE}'s {STRUCTURE}, but the mapping from "
+            "its PDB residue numbering to reference numbering is unvalidated, so distances computed now could be "
+            "silently misassigned")
 
 
 def _warn_degraded(fallback: bool, n_low_cols: int | None, n_low_pairs: int, n_pairs: int, n_res: int) -> None:
@@ -275,7 +277,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
         "n_top_fallback": int(table["fallback_used"].sum()),
         "min_top_n_shared": int(table["n_shared"].min()) if len(table) else None,
         "pore_pair": _pore_pair(cfg, apc, mi, resnums),
-        "contact_output": None, "contact_skipped_reason": _contact_reason(cfg),
+        "contact_output": None, "contact_skipped_reason": _contact_reason(),
     }
     _warn_degraded(meta["fallback_used"], k, sidecar["n_low_n_pairs"], comb(n_res, 2), n_res)
 

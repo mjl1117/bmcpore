@@ -35,9 +35,10 @@ from bmcpore.stages.common import StageIO, invalidate, write_json
 from bmcpore.structure import (
     CleanReport,
     apply_back_mutations,
-    assembly_chains,
+    chain_residues,
     clean_assembly,
     fetch_pdb,
+    verify_chain_content,
     verify_chains,
 )
 
@@ -54,6 +55,7 @@ def _params(cfg: RegimeConfig) -> dict:
         "n_chains": s.n_chains,
         "equivalent_chains": list(cfg.symmetry.equivalent_chains),
         "back_mutations": [[m.position, m.from_aa, m.to_aa] for m in s.back_mutations],
+        "required_positions": _required_positions(cfg),
     }
     if s.back_mutations:
         # The protocol changes the mutated coordinates, so it is a parameter only when there is a
@@ -61,6 +63,12 @@ def _params(cfg: RegimeConfig) -> dict:
         p = ScoreProtocol.from_config(cfg)
         params["protocol"] = {k: getattr(p, k) for k in p.__dataclass_fields__}
     return params
+
+
+def _required_positions(cfg: RegimeConfig) -> list[int]:
+    """Every position the config will address in this structure, so a chain missing one is refused here."""
+    s = cfg.structure
+    return sorted({*cfg.pore_positions, *cfg.docking.pore_constraint_residues, *(m.position for m in s.back_mutations)})
 
 
 def _raw_path(cfg: RegimeConfig, io: StageIO) -> Path:
@@ -88,10 +96,10 @@ def _stale_reason(out: Path, meta_path: Path, raw: Path, params: dict) -> tuple[
     if not is_current(out, [raw], {**params, "sidecar_sha256": digest}, {}, outputs=[out, meta_path]):
         return "output missing or download, parameters or sidecar changed", None
     try:
-        actual = assembly_chains(out)
+        actual = {c: len(v) for c, v in chain_residues(out).items()}
     except (OSError, ValueError):
         return "prepared.pdb is unreadable", None
-    if side.get("chains") != actual:
+    if side.get("n_residues_per_chain") != actual:
         return "sidecar and prepared.pdb disagree", None
     return None, side
 
@@ -135,8 +143,10 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
     try:
         report = clean_assembly(raw, staged)
         # Verify before anything mutates, and before any existing output is replaced.
-        found = assembly_chains(staged)
+        residues = chain_residues(staged)
+        found = list(residues)
         verify_chains(found, cfg.symmetry.equivalent_chains, cfg.structure.n_chains)
+        verify_chain_content(residues, cfg.symmetry.equivalent_chains, _required_positions(cfg))
 
         applied = []
         if cfg.structure.back_mutations:
@@ -144,14 +154,16 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
             pose = _load_pose(staged, protocol)
             apply_back_mutations(pose, cfg.structure.back_mutations, cfg.symmetry.equivalent_chains, protocol)
             _dump_pose(pose, staged)
-            after = assembly_chains(staged)
-            if after != found:
-                raise RuntimeError(f"{STAGE}: back-mutation changed the chains from {found} to {after}")
+            after = chain_residues(staged)
+            numbering = lambda r: {c: [(n, i) for n, i, _ in v] for c, v in r.items()}  # noqa: E731
+            if numbering(after) != numbering(residues):
+                raise RuntimeError(f"{STAGE}: writing the back-mutated pose changed the chains or their residue "
+                                   f"numbering; refusing to commit it")
             applied = [{"position": m.position, "from": m.from_aa, "to": m.to_aa,
                         "chains": list(cfg.symmetry.equivalent_chains)}
                        for m in cfg.structure.back_mutations]
 
-        sidecar = _sidecar(cfg, report, found, applied)
+        sidecar = _sidecar(cfg, report, {c: len(v) for c, v in residues.items()}, applied)
         invalidate(out)
         os.replace(staged, out)
         write_json(meta_path, sidecar)
@@ -162,11 +174,12 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
                        meta={**sidecar, "dry_run": False, "would_run": True, "rerun_reason": reason})
 
 
-def _sidecar(cfg: RegimeConfig, report: CleanReport, chains: list[str], applied: list[dict]) -> dict:
+def _sidecar(cfg: RegimeConfig, report: CleanReport, per_chain: dict[str, int], applied: list[dict]) -> dict:
     return {
         "stage": STAGE,
         "pdb_id": cfg.structure.pdb_id,
-        "chains": chains,
+        "chains": list(per_chain),
+        "n_residues_per_chain": per_chain,
         "n_models": report.n_models,
         "n_residues": report.n_residues,
         "n_atoms_cleaned": report.n_atoms,

@@ -74,6 +74,21 @@ def test_a_chain_count_disagreeing_with_n_chains_is_refused(rcsb, tmp_path):
         run(make_cfg(["A", "B"], n_chains=6), tmp_path)
 
 
+def test_a_truncated_chain_is_refused_before_anything_is_written(rcsb, tmp_path):
+    """Six chains A-F are all present, so identity passes; chain F has four residues, so content must not."""
+    rcsb.serve(write_assembly(tmp_path / "ragged.pdb1", CHAINS, layout="models", last_chain_residues=4))
+    with pytest.raises(ChainMismatch, match=rf"A: {len(SEQ)}.*F: 4"):
+        run(make_cfg(), tmp_path)
+    assert not (tmp_path / "out" / s06.OUTPUT).exists() and not (tmp_path / "out" / s06.META).exists()
+
+
+def test_a_truncated_chain_is_refused_before_a_pose_is_loaded(rcsb, tmp_path, monkeypatch):
+    rcsb.serve(write_assembly(tmp_path / "ragged.pdb1", CHAINS, layout="models", last_chain_residues=4))
+    monkeypatch.setattr(s06, "_load_pose", lambda *a, **k: pytest.fail("a pose was loaded for a ragged assembly"))
+    with pytest.raises(ChainMismatch):
+        run(make_cfg(back_mutations=[BackMutationCfg(3, "A", "K")]), tmp_path)
+
+
 def test_a_refused_run_writes_no_output_and_no_manifest(rcsb, tmp_path):
     rcsb.serve(write_assembly(tmp_path / "three.pdb1", "ABC", layout="models"))
     with pytest.raises(ChainMismatch):
@@ -122,6 +137,7 @@ def test_the_prepared_assembly_has_the_six_chains_and_none_of_the_clutter(rcsb, 
     assert _records(prepared, "HETATM") == []
     assert r.meta["chains"] == CHAINS and r.meta["n_models"] == 6
     assert r.meta["n_residues"] == 6 * len(SEQ)
+    assert r.meta["n_residues_per_chain"] == {c: len(SEQ) for c in CHAINS}
     assert r.meta["dropped_het_residues"] == {"HOH": 12, "PGO": 6}
     assert r.meta["n_alt_conformer_atoms_dropped"] == 6
     assert r.meta["back_mutations_applied"] == []
@@ -170,7 +186,7 @@ def test_a_sidecar_that_disagrees_with_the_structure_is_rebuilt(rcsb, tmp_path):
     run(make_cfg(), tmp_path)
     meta = tmp_path / "out" / s06.META
     side = json.loads(meta.read_text())
-    side["chains"] = ["A"]
+    side["n_residues_per_chain"] = {**side["n_residues_per_chain"], "F": 4}
     write_json(meta, side)
     # Re-vouch for the doctored pair, so only the chain cross-check can notice.
     from bmcpore.io import write_manifest
@@ -183,6 +199,7 @@ def test_a_sidecar_that_disagrees_with_the_structure_is_rebuilt(rcsb, tmp_path):
 
 
 @pytest.mark.parametrize("changed", [
+    dataclasses.replace(make_cfg(), pore_positions=[37, 41]),
     make_cfg(n_chains=6, chains="ABCDEF", pdb_id="5D6V"),
     make_cfg(back_mutations=[BackMutationCfg(3, "A", "K")]),
 ])

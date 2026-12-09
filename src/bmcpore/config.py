@@ -34,7 +34,6 @@ class BackMutationCfg:
 @dataclass(frozen=True)
 class StructureCfg:
     pdb_id: str
-    wt_pdb: str
     n_chains: int
     back_mutations: list[BackMutationCfg] = field(default_factory=list)
 

@@ -221,8 +221,12 @@ def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None
     MinMover(mm, sfxn, "lbfgs_armijo_nonmonotone", 0.01, True).apply(pose)
 
 
-def _keep_best(scored: Sequence[tuple[float, float]]) -> tuple[float, float]:
-    """The ``(total, fa_rep)`` of the lowest-scoring trial that produced a number.
+def _keep_best(scored: Sequence[tuple[float, float]]) -> int | None:
+    """The index into ``scored`` of the lowest-scoring trial that produced a number, else ``None``.
+
+    Returning the index, not the pair, is deliberate: the caller reads the total, the ``fa_rep`` and
+    (through ``on_best``) the pose of one trial from this one decision, so tie-breaking can change
+    here without any call site re-deciding which trial it meant. Ties keep the earliest trial.
 
     NaN semantics, chosen so that which trial failed cannot change the answer. A trial whose total
     is NaN produced no data, so it is not a candidate — but it does not destroy the trials that
@@ -230,14 +234,14 @@ def _keep_best(scored: Sequence[tuple[float, float]]) -> tuple[float, float]:
     the variant and a NaN in the last trial vanish, which is the same protocol reporting two
     different things for the same facts.
 
-    When no trial produced a number the variant has no score at all and both values are NaN, never
-    0.0. The NaN stays in the reported ``trials`` tuple, where ``trial_spread`` turns it into NaN
+    When no trial produced a number the variant has no score at all (``None``; the caller reports
+    NaN, never 0.0). The NaN stays in the reported ``trials`` tuple, where ``trial_spread`` turns it into NaN
     in turn, so a failed trial is visible downstream rather than silently dropped.
     """
-    usable = [pair for pair in scored if not isnan(pair[0])]
+    usable = [i for i, pair in enumerate(scored) if not isnan(pair[0])]
     if not usable:
-        return (float("nan"), float("nan"))
-    return min(usable, key=lambda pair: pair[0])
+        return None
+    return min(usable, key=lambda i: scored[i][0])
 
 
 def _run_protocol(
@@ -266,7 +270,7 @@ def _run_protocol(
     fa_rep_weight = sfxn.get_weight(ScoreType.fa_rep)
 
     scored: list[tuple[float, float]] = []
-    poses = []
+    best_pose = None
     for seed in _trial_seeds(protocol):
         pyrosetta.rosetta.basic.random.init_random_generators(seed, "mt19937")
         trial = pose.clone()
@@ -275,11 +279,13 @@ def _run_protocol(
             sfxn(trial),
             trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight,
         ))
-        if on_best is not None:
-            poses.append(trial)
-    total, fa_rep = _keep_best(scored)
-    if on_best is not None and not isnan(total):
-        on_best(poses[[t for t, _ in scored].index(total)])
+        # One running-best pose, not one per trial; the decision is _keep_best's alone.
+        if on_best is not None and _keep_best(scored) == len(scored) - 1:
+            best_pose = trial
+    kept = _keep_best(scored)
+    total, fa_rep = scored[kept] if kept is not None else (float("nan"), float("nan"))
+    if on_best is not None and kept is not None:
+        on_best(best_pose)
     return VariantScore(total=total, fa_rep=fa_rep, trials=tuple(t for t, _ in scored))
 
 
@@ -302,6 +308,8 @@ def score_variant(
     compounding. ``on_best`` is the one way to get a mutated structure out: it is called with the
     pose of the trial whose total was kept (see ``_run_protocol``), which is how a caller that must
     build the mutant, rather than score it, gets the same packing and relaxation a scan applies.
+    The pose handed to ``on_best`` is a trial's own working copy that nothing else references: it
+    is the caller's to keep, mutate or assign from, and ``apply_back_mutations`` relies on that.
     """
     aa = target_aa.upper()
     if aa not in CANONICAL_AAS:

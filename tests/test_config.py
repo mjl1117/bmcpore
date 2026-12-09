@@ -10,7 +10,7 @@ from .conftest import CONFIGS
 MINIMAL = {
     "regime": "test",
     "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "uniref_divergence_identity": 0.9, "length": 10},
-    "structure": {"pdb_id": "1ABC", "wt_pdb": "1ABC.pdb", "n_chains": 6, "back_mutations": []},
+    "structure": {"pdb_id": "1ABC", "n_chains": 6, "back_mutations": []},
     "pore_positions": [1, 2],
     "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 5000},
     "conservation": {"gap_threshold": 0.5},
@@ -89,7 +89,7 @@ def test_load_config_rejects_missing_required_key(tmp_path):
 
 
 def test_load_config_rejects_absolute_user_path(tmp_path):
-    bad = {**MINIMAL, "structure": {**MINIMAL["structure"], "wt_pdb": "/Users/x/a.pdb"}}
+    bad = {**MINIMAL, "structure": {**MINIMAL["structure"], "pdb_id": "/Users/x/a.pdb"}}
     with pytest.raises(ConfigError, match="/Users/"):
         load_config(_write(tmp_path, bad))
 
@@ -122,13 +122,18 @@ def test_pduj_fixes():
     assert c.targets.max_admitted_fraction == 0.90
     (bm,) = c.structure.back_mutations
     assert (bm.position, bm.from_aa, bm.to_aa) == (25, "A", "K")
-    assert c.structure.wt_pdb == "inputs/WT_PduJ.pdb"
 
 
-def test_pdua_back_mutations_empty_and_wt_path():
+def test_pdua_back_mutations_empty():
     c = load_config(CONFIGS / "pdua.yaml")
     assert c.structure.back_mutations == []
-    assert c.structure.wt_pdb == "inputs/WT_3NGK.pdb"
+
+
+def test_the_orphaned_wt_pdb_key_is_rejected_not_silently_ignored(tmp_path):
+    """Stage 06's output is a constant (``s06.OUTPUT``); a config naming its own path would be ignored."""
+    bad = {**MINIMAL, "structure": {**MINIMAL["structure"], "wt_pdb": "x.pdb"}}
+    with pytest.raises(ConfigError, match="structure.wt_pdb"):
+        load_config(_write(tmp_path, bad))
 
 
 def test_old_field_name_rejected(tmp_path):
@@ -153,7 +158,7 @@ def test_verbatim_values_both_regimes(name):
 def test_structure_cfg_back_mutations_defaults_empty():
     from bmcpore.config import StructureCfg
 
-    assert StructureCfg("1ABC", "x.pdb", 6).back_mutations == []
+    assert StructureCfg("1ABC", 6).back_mutations == []
 
 
 def _mut(base, section, key, value):

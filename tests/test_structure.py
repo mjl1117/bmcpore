@@ -21,12 +21,14 @@ from bmcpore.structure import (
     StructureFetchError,
     apply_back_mutations,
     assembly_chains,
+    chain_residues,
     clean_assembly,
     fetch_pdb,
+    verify_chain_content,
     verify_chains,
 )
 
-SEQ = "KSAVLGEIQD"  # ten residues, numbered 1..10 in every chain
+SEQ = "KSAVLGEIQD" * 5  # fifty residues, numbered 1..50: covers the pore positions 37 and 40 and anchors 38 and 42
 CHAINS = ["A", "B", "C", "D", "E", "F"]
 _THREE = {"K": "LYS", "S": "SER", "A": "ALA", "V": "VAL", "L": "LEU", "G": "GLY", "E": "GLU",
           "I": "ILE", "Q": "GLN", "D": "ASP"}
@@ -37,10 +39,10 @@ def _atom(record, serial, name, alt, resname, chain, number, x, y, z, icode=" ")
             f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 10.00          {name.strip()[0]:>2}")
 
 
-def _chain_lines(chain, offset, *, altloc, waters, ligand, serial):
+def _chain_lines(chain, offset, *, altloc, waters, ligand, serial, n_residues=len(SEQ)):
     """The lines of one chain; returns ``(lines, next_serial)``."""
     lines = []
-    for number, aa in enumerate(SEQ, start=1):
+    for number, aa in enumerate(SEQ[:n_residues], start=1):
         for k, name in enumerate((" N  ", " CA ", " C  ")):
             serial += 1
             lines.append(_atom("ATOM", serial, name, " ", _THREE[aa], chain, number,
@@ -61,22 +63,25 @@ def _chain_lines(chain, offset, *, altloc, waters, ligand, serial):
     return lines, serial
 
 
-def write_assembly(path: Path, chains, *, layout="chains", altloc=True, waters=2, ligand=True) -> Path:
+def write_assembly(path: Path, chains, *, layout="chains", altloc=True, waters=2, ligand=True, last_chain_residues=len(SEQ)) -> Path:
     """Write a made-up assembly of ``chains`` to ``path`` and return it.
 
     ``layout="chains"`` is one model holding chains ``A``, ``B``, ...; ``layout="models"`` is what
     RCSB's ``.pdb1`` really looks like: one model per chain copy, every model's chain called ``A``.
+    ``last_chain_residues`` truncates the final chain, to make an assembly whose copies are not whole.
     """
     out = ["HEADER    GENERATED FOR TESTS", "REMARK   this file is generated at run time and never committed"]
     serial = 0
     if layout == "models":
         for m, _ in enumerate(chains):
             out.append(f"MODEL     {m + 1:>4}")
-            lines, serial = _chain_lines("A", 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial)
+            n = last_chain_residues if m == len(chains) - 1 else len(SEQ)
+            lines, serial = _chain_lines("A", 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial, n_residues=n)
             out += lines + ["TER", "ENDMDL"]
     else:
         for m, ch in enumerate(chains):
-            lines, serial = _chain_lines(ch, 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial)
+            n = last_chain_residues if m == len(chains) - 1 else len(SEQ)
+            lines, serial = _chain_lines(ch, 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial, n_residues=n)
             out += lines + ["TER"]
     out.append("END")
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -190,14 +195,58 @@ def test_chains_the_config_leaves_out_are_refused_not_silently_dropped():
         verify_chains(CHAINS + ["G", "H"], CHAINS, 6)
 
 
-def test_a_chain_count_disagreeing_with_n_chains_is_refused():
-    with pytest.raises(ChainMismatch, match="n_chains"):
+def test_a_config_listing_fewer_chains_than_n_chains_says_so():
+    with pytest.raises(ChainMismatch, match=r"equivalent_chains lists 2 chain\(s\) but n_chains is 6"):
         verify_chains(CHAINS, ["A", "B"], 6)
+
+
+def test_a_configured_chain_listed_twice_is_caught_by_the_count_alone():
+    """The one case only the configured-count clause sees: the sets agree and the structure's own
+    count equals n_chains, so every other clause is silent. The config loader refuses duplicates
+    too; this keeps ``verify_chains`` safe when called on its own."""
+    with pytest.raises(ChainMismatch, match=r"equivalent_chains lists 3 chain\(s\) but n_chains is 2"):
+        verify_chains(["A", "B"], ["A", "A", "B"], 2)
 
 
 def test_n_chains_disagreeing_with_the_structure_alone_is_refused():
     with pytest.raises(ChainMismatch, match="the structure has 6 chain"):
         verify_chains(CHAINS, CHAINS, 3)
+
+
+# --------------------------------------------------------------------------------------------
+# Chain content: identity is not enough
+# --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("layout", ["models", "chains"])
+def test_a_truncated_last_chain_passes_identity_and_is_refused_on_content(tmp_path, layout):
+    raw = write_assembly(tmp_path / "raw.pdb1", CHAINS, layout=layout, last_chain_residues=4)
+    report = clean_assembly(raw, tmp_path / "clean.pdb")
+    residues = chain_residues(tmp_path / "clean.pdb")
+    verify_chains(list(residues), CHAINS, 6)  # the six chains are all there: identity is satisfied
+    assert report.n_residues == 5 * len(SEQ) + 4
+    with pytest.raises(ChainMismatch, match=rf"A: {len(SEQ)}.*F: 4"):
+        verify_chain_content(residues, CHAINS, [])
+
+
+def test_a_configured_position_missing_from_one_chain_is_named(tmp_path):
+    raw = write_assembly(tmp_path / "raw.pdb1", CHAINS, layout="chains", last_chain_residues=39)
+    clean_assembly(raw, tmp_path / "clean.pdb")
+    residues = chain_residues(tmp_path / "clean.pdb")
+    residues = {c: (v if c == "F" else v[:39]) for c, v in residues.items()}  # equal counts, 40 absent everywhere
+    with pytest.raises(ChainMismatch, match=r"position 40 is not exactly one residue .* in chain\(s\) A, B, C, D, E, F"):
+        verify_chain_content(residues, CHAINS, [37, 40])
+
+
+def test_a_position_present_in_every_whole_chain_passes(tmp_path):
+    raw = write_assembly(tmp_path / "raw.pdb1", CHAINS, layout="models")
+    clean_assembly(raw, tmp_path / "clean.pdb")
+    verify_chain_content(chain_residues(tmp_path / "clean.pdb"), CHAINS, [37, 38, 40, 42])  # does not raise
+
+
+def test_a_position_carrying_an_insertion_code_does_not_count_as_present():
+    residues = {c: [(n, "", "ALA") for n in range(1, 41) if n != 40] + [(40, "A", "ALA")] for c in CHAINS}
+    with pytest.raises(ChainMismatch, match="position 40"):
+        verify_chain_content(residues, CHAINS, [40])
 
 
 # --------------------------------------------------------------------------------------------
@@ -257,6 +306,18 @@ def test_a_reply_with_no_atoms_is_refused_not_written(monkeypatch, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_failure_while_writing_leaves_neither_the_file_nor_its_temporary(monkeypatch, tmp_path):
+    _fake_get(monkeypatch)
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(structure.os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        fetch_pdb("3NGK", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("bad", ["", "3NG", "3NGKX", "../x1", "3NG/"])
 def test_a_malformed_id_is_refused_before_any_request(monkeypatch, tmp_path, bad):
     calls = _fake_get(monkeypatch)
@@ -279,6 +340,20 @@ def test_the_real_3ngk_assembly_cleans_to_six_chains_of_pdua(tmp_path):
     assert report.chains == CHAINS
     assert report.n_residues == 6 * 89
     assert assembly_chains(tmp_path / "clean.pdb") == CHAINS
+    verify_chain_content(chain_residues(tmp_path / "clean.pdb"), CHAINS, [37, 38, 40, 42])
+
+
+@pytest.mark.network
+def test_the_real_5d6v_assembly_cleans_to_six_whole_chains_with_alanine_at_25(tmp_path):
+    """Needs the internet. The pduj regime assumes 5D6V's assembly is six models of one chain and that
+    position 25 is the crystallised alanine (it is the K25A mutant)."""
+    raw = fetch_pdb("5D6V", tmp_path)
+    report = clean_assembly(raw, tmp_path / "clean.pdb")
+    assert report.n_models == 6 and report.chains == CHAINS
+    residues = chain_residues(tmp_path / "clean.pdb")
+    verify_chains(list(residues), CHAINS, 6)
+    verify_chain_content(residues, CHAINS, [36, 39, 25])
+    assert {n: name for n, i, name in residues["A"]}[25] == "ALA"
 
 
 # --------------------------------------------------------------------------------------------

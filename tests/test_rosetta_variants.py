@@ -228,14 +228,17 @@ def test_a_failed_trial_is_skipped_wherever_it_falls(totals, expected):
     Same facts, two answers, decided by trial order. The kept total is the lowest trial that
     produced a number, whichever position the failure is in.
     """
-    assert variants._keep_best([(x, 10.0 + i) for i, x in enumerate(totals)]) == expected
+    scored = [(x, 10.0 + i) for i, x in enumerate(totals)]
+    assert scored[variants._keep_best(scored)] == expected
 
 
 def test_a_variant_whose_every_trial_failed_has_no_score():
     nan = float("nan")
-    total, fa_rep = variants._keep_best([(nan, nan), (nan, 4.0)])
-    assert math.isnan(total) and math.isnan(fa_rep)
-    assert total != 0.0  # 0.0 would read as a measured zero
+    assert variants._keep_best([(nan, nan), (nan, 4.0)]) is None
+
+
+def test_a_tie_keeps_the_earliest_trial():
+    assert variants._keep_best([(-5.0, 9.0), (-5.0, 1.0), (-4.0, 0.0)]) == 0
 
 
 def test_the_wild_type_baseline_and_a_mutant_come_from_the_same_call(monkeypatch):
@@ -626,7 +629,7 @@ def test_on_best_hands_over_the_pose_of_the_trial_whose_total_was_kept(pose):
 def test_on_best_is_not_called_when_no_trial_produced_a_score(pose, monkeypatch):
     """With no number there is no best trial; handing over a NaN trial's pose would be a lie."""
     monkeypatch.setattr(variants, "_pack_and_minimize", lambda *a, **k: None)
-    monkeypatch.setattr(variants, "_keep_best", lambda scored: (float("nan"), float("nan")))
+    monkeypatch.setattr(variants, "_keep_best", lambda scored: None)
     called = []
     s = score_variant(pose, 40, "W", CHAINS, PROTOCOL, on_best=called.append)
     assert called == []
