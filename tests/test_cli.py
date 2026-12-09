@@ -24,7 +24,7 @@ except ImportError:  # Python 3.10: the dev extra installs tomli
 CFG = str(CONFIGS / "pdua.yaml")
 HOMOLOGS = ROOT / "inputs" / "pdua" / "homologs.fasta"
 NAMES = ["01_fetch_homologs", "02_align", "03_conservation", "04_select_targets", "05_coevolution",
-         "06_prepare_structure"]
+         "06_prepare_structure", "07_ligand_params"]
 
 needs_aligner = pytest.mark.skipif(
     shutil.which("muscle") is None and shutil.which("clustalo") is None, reason="no aligner on PATH"
@@ -143,7 +143,7 @@ def test_until_stops_at_the_named_stage(recorder, tmp_path, capsys):
 
 
 def test_until_the_last_stage_runs_everything_and_until_the_first_runs_one(recorder, tmp_path, capsys):
-    assert main(["run", "all", "--config", CFG, "--until", "06_prepare_structure", "--out", str(tmp_path)]) == 0
+    assert main(["run", "all", "--config", CFG, "--until", "07_ligand_params", "--out", str(tmp_path)]) == 0
     assert [n for n, _ in recorder] == NAMES
     recorder.clear()
     assert main(["run", "all", "--config", CFG, "--until", "01_fetch_homologs", "--out", str(tmp_path)]) == 0

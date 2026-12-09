@@ -40,7 +40,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from bmcpore.config import RegimeConfig, StageResult
-from bmcpore.stages import s01_fetch_homologs, s02_align, s03_conservation, s04_select_targets, s05_coevolution, s06_prepare_structure
+from bmcpore.stages import s01_fetch_homologs, s02_align, s03_conservation, s04_select_targets, s05_coevolution, s06_prepare_structure, s07_ligand_params
 from bmcpore.stages.common import StageIO, invalidate, manifest_path_for
 
 StageFn = Callable[[RegimeConfig, StageIO], StageResult]
@@ -52,6 +52,7 @@ STAGES: dict[str, StageFn] = {
     s04_select_targets.STAGE: s04_select_targets.run,
     s05_coevolution.STAGE: s05_coevolution.run,
     s06_prepare_structure.STAGE: s06_prepare_structure.run,
+    s07_ligand_params.STAGE: s07_ligand_params.run,
     # append new stages here, in pipeline order
 }
 

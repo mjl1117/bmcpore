@@ -70,8 +70,8 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The suite is offline by default. Network tests are marked and deselected (`pytest -m network`, 9
-tests, hits UniProt and RCSB); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
+The suite is offline by default. Network tests are marked and deselected (`pytest -m network`, 11
+tests, hits UniProt, RCSB and PubChem); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
 (`pytest -m slow`, about four minutes). `docs/testing.md` covers the environments in detail,
 including how to run the suite when pytest and Biopython live in different conda environments.
 
@@ -178,6 +178,7 @@ with `out/pdua/aligned.fasta is missing; run 02_align first`.
 | `04_select_targets` | Ranks by mutability and selects the top quantile for saturation scanning | `ssm_targets.csv` |
 | `05_coevolution` | Mutual information with average-product correction (MI-APC) | `mi_apc.csv`, `top_coevolving_pairs.csv` |
 | `06_prepare_structure` | Fetches the RCSB biological assembly (network), cleans it to six protein chains, verifies them against the config, then applies `back_mutations` | `prepared.pdb`, `prepared_meta.json` |
+| `07_ligand_params` | Fetches each ligand's PubChem 3D record (network) and runs your own Rosetta `molfile_to_params.py` on it; needs a Rosetta source release with `ROSETTA` set, not only PyRosetta | `ligands/params_index.json` (CID and hashes), `ligands/<NAME>.params` (gitignored) |
 
 Two properties hold for every stage:
 

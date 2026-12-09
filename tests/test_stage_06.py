@@ -146,9 +146,9 @@ def test_the_prepared_assembly_has_the_six_chains_and_none_of_the_clutter(rcsb, 
     assert r.skipped is False and rcsb.calls == ["3NGK"]
 
 
-def test_the_stage_is_registered_last_in_pipeline_order():
+def test_the_stage_is_registered_in_pipeline_order_after_coevolution():
     assert STAGES[s06.STAGE] is s06.run and s06.STAGE == "06_prepare_structure"
-    assert list(STAGES)[-1] == s06.STAGE
+    assert list(STAGES)[list(STAGES).index(s06.STAGE) - 1] == "05_coevolution"
 
 
 def test_a_second_run_is_a_no_op_and_does_not_fetch(rcsb, tmp_path):

@@ -56,15 +56,15 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 ## What the default run deselects
 
 `pyproject.toml` sets the default `addopts` to
-`-q -m 'not network and not slow and not rosetta'`. Twenty-eight tests are deselected:
+`-q -m 'not network and not slow and not rosetta'`. Thirty tests are deselected:
 
 | marker | count | what | why it is not in the default run |
 |---|---|---|---|
-| `network` | 9 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef, and three in `tests/test_structure.py` that fetch from RCSB | they need the internet, a UniRef release that still returns what the test expects, and RCSB still serving the 3NGK and 5D6V assemblies as six models. A default run must work offline. |
+| `network` | 11 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef, three in `tests/test_structure.py` that fetch from RCSB, and two in `tests/test_ligands.py` that fetch from PubChem | they need the internet, a UniRef release that still returns what the test expects, RCSB still serving the 3NGK and 5D6V assemblies as six models, and PubChem still holding a 3D record for 1,2-propanediol and none for sodium chloride. A default run must work offline. |
 | `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
 | `rosetta` | 18 | sixteen in `tests/test_rosetta_variants.py`: nine run a real packing protocol, and seven need a real pose, packer task or score function without packing anything; one in `tests/test_structure.py` and one in `tests/test_stage_06.py`, which revert a crystallised mutation on that same in-memory assembly. The rest of `tests/test_rosetta_variants.py` — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — is pure and runs by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take about fifteen seconds where it is installed. |
 
-The count at the end of a default run reads `N passed, 28 deselected`.
+The count at the end of a default run reads `N passed, 30 deselected`.
 
 Run them explicitly (a later `-m` overrides the default):
 
@@ -85,7 +85,7 @@ environment fact, not a regression, and nothing in the offline suite stands in f
 
 ## What a green default run looks like
 
-The last line reads `N passed, 28 deselected` (no skips when `muscle` and `clustalo` are on
+The last line reads `N passed, 30 deselected` (no skips when `muscle` and `clustalo` are on
 `PATH`). `N` grows with the suite; the deselected count is the stable part, and
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave

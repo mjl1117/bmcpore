@@ -18,3 +18,4 @@ registry entry.
 | `s04_select_targets.py` | Rank-based selection of the positions to scan |
 | `s05_coevolution.py` | The MI-APC matrix and the top coevolving pairs |
 | `s06_prepare_structure.py` | The RCSB assembly cleaned to six verified chains, with the configured back-mutations applied |
+| `s07_ligand_params.py` | The configured ligands as Rosetta params, from PubChem 3D records and the user's own `molfile_to_params.py`; the committable index holds CIDs and hashes, never a params body |
