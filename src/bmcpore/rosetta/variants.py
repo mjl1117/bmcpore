@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from math import isnan
 
+from bmcpore.numbering import is_blank_icode
 from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore
 from bmcpore.rosetta.session import init_session
 
@@ -74,8 +75,7 @@ def _blank_icode(info, i) -> bool:
 
     ``40A`` is a different residue from ``40`` and must not answer to it.
     """
-    code = info.icode(i)
-    return code is None or not str(code).strip()
+    return is_blank_icode(info.icode(i))
 
 
 def find_equivalent_residues(
@@ -244,6 +244,28 @@ def _keep_best(scored: Sequence[tuple[float, float]]) -> int | None:
     return min(usable, key=lambda i: scored[i][0])
 
 
+def _running_best(scored: Sequence[tuple[float, float]], trial, best_pose):
+    """The pose to hold after ``trial`` (the last entry of ``scored``) has been scored.
+
+    One running-best pose rather than one per trial, and the decision is ``_keep_best``'s alone:
+    ``trial`` replaces ``best_pose`` exactly when it is the trial ``_keep_best`` keeps.
+    """
+    return trial if _keep_best(scored) == len(scored) - 1 else best_pose
+
+
+def _conclude(scored: Sequence[tuple[float, float]], best_pose, on_best: Callable | None) -> VariantScore:
+    """The ``VariantScore`` for ``scored``, handing ``best_pose`` to ``on_best`` when one trial won.
+
+    Total, ``fa_rep`` and the pose all come from the one index ``_keep_best`` returns. With no
+    usable trial the score is NaN (never 0.0) and ``on_best`` is not called.
+    """
+    kept = _keep_best(scored)
+    total, fa_rep = scored[kept] if kept is not None else (float("nan"), float("nan"))
+    if on_best is not None and kept is not None:
+        on_best(best_pose)
+    return VariantScore(total=total, fa_rep=fa_rep, trials=tuple(t for t, _ in scored))
+
+
 def _run_protocol(
     pose, resnums, target_aa, radius, chains, protocol, on_best: Callable | None = None
 ) -> VariantScore:
@@ -279,14 +301,9 @@ def _run_protocol(
             sfxn(trial),
             trial.energies().total_energies()[ScoreType.fa_rep] * fa_rep_weight,
         ))
-        # One running-best pose, not one per trial; the decision is _keep_best's alone.
-        if on_best is not None and _keep_best(scored) == len(scored) - 1:
-            best_pose = trial
-    kept = _keep_best(scored)
-    total, fa_rep = scored[kept] if kept is not None else (float("nan"), float("nan"))
-    if on_best is not None and kept is not None:
-        on_best(best_pose)
-    return VariantScore(total=total, fa_rep=fa_rep, trials=tuple(t for t, _ in scored))
+        if on_best is not None:
+            best_pose = _running_best(scored, trial, best_pose)
+    return _conclude(scored, best_pose, on_best)
 
 
 def score_variant(

@@ -63,24 +63,26 @@ def _chain_lines(chain, offset, *, altloc, waters, ligand, serial, n_residues=le
     return lines, serial
 
 
-def write_assembly(path: Path, chains, *, layout="chains", altloc=True, waters=2, ligand=True, last_chain_residues=len(SEQ)) -> Path:
+def write_assembly(path: Path, chains, *, layout="chains", altloc=True, waters=2, ligand=True, last_chain_residues=len(SEQ),
+                   all_chains_residues=None) -> Path:
     """Write a made-up assembly of ``chains`` to ``path`` and return it.
 
     ``layout="chains"`` is one model holding chains ``A``, ``B``, ...; ``layout="models"`` is what
     RCSB's ``.pdb1`` really looks like: one model per chain copy, every model's chain called ``A``.
-    ``last_chain_residues`` truncates the final chain, to make an assembly whose copies are not whole.
+    ``last_chain_residues`` truncates the final chain, to make an assembly whose copies are not whole;
+    ``all_chains_residues`` gives every chain that many residues.
     """
     out = ["HEADER    GENERATED FOR TESTS", "REMARK   this file is generated at run time and never committed"]
     serial = 0
     if layout == "models":
         for m, _ in enumerate(chains):
             out.append(f"MODEL     {m + 1:>4}")
-            n = last_chain_residues if m == len(chains) - 1 else len(SEQ)
+            n = all_chains_residues or (last_chain_residues if m == len(chains) - 1 else len(SEQ))
             lines, serial = _chain_lines("A", 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial, n_residues=n)
             out += lines + ["TER", "ENDMDL"]
     else:
         for m, ch in enumerate(chains):
-            n = last_chain_residues if m == len(chains) - 1 else len(SEQ)
+            n = all_chains_residues or (last_chain_residues if m == len(chains) - 1 else len(SEQ))
             lines, serial = _chain_lines(ch, 30.0 * m, altloc=altloc, waters=waters, ligand=ligand, serial=serial, n_residues=n)
             out += lines + ["TER"]
     out.append("END")
@@ -492,6 +494,78 @@ def test_no_back_mutations_means_no_scoring(monkeypatch):
     monkeypatch.setattr(structure, "score_variant", _recorder(calls))
     apply_back_mutations(_Pose(CHAINS, {25: "A"}), [], CHAINS, PROTOCOL)
     assert calls == []
+
+
+# --------------------------------------------------------------------------------------------
+# One rule for "this position resolves to exactly one residue", in two representations
+# --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code,blank", [(None, True), ("", True), (" ", True), ("A", False), (" A ", False)])
+def test_what_counts_as_a_blank_insertion_code(code, blank):
+    from bmcpore.numbering import is_blank_icode
+
+    assert is_blank_icode(code) is blank
+
+
+def _spec_file(path, spec):
+    """A single-model file from ``spec``: a list of (number, icode) shared by every chain."""
+    lines = []
+    serial = 0
+    for ch in CHAINS:
+        for number, icode in spec:
+            for name in (" N  ", " CA ", " C  "):
+                serial += 1
+                lines.append(_atom("ATOM", serial, name, " ", "ALA", ch, number, number * 3.8, 0.0, 0.0, icode=icode or " "))
+        lines.append("TER")
+    path.write_text("\n".join(lines) + "\nEND\n")
+    return path
+
+
+class _SpecPose(_Pose):
+    """The stand-in pose for the same spec, with the insertion codes the file carries."""
+
+    def __init__(self, spec):
+        self._res = [(ch, n, "A") for ch in CHAINS for n, _ in spec]
+        self._icodes = [(i or " ") for _ in CHAINS for _, i in spec]
+        self.assigned = []
+
+    def icode(self, i):
+        return self._icodes[i - 1]
+
+
+_BASE = [(n, "") for n in range(1, 46)]
+_AGREEMENT = {
+    "plain": (_BASE, True),
+    "insertion code replaces the plain residue": ([(40, "A") if x == (40, "") else x for x in _BASE], False),
+    "plain and inserted both present": (_BASE[:40] + [(40, "A")] + _BASE[40:], True),
+    "the plain number twice": (_BASE + [(40, "")], False),
+}
+
+
+@pytest.mark.parametrize("name", list(_AGREEMENT))
+def test_the_file_check_and_the_pose_lookup_agree_on_when_a_position_resolves(tmp_path, name):
+    """Two code paths decide this, so a change to one that diverges from the other fails here.
+
+    The same structure, as a file read by ``verify_chain_content`` and as a pose read by
+    ``find_equivalent_residues``, including a residue that carries an insertion code.
+    """
+    from bmcpore.rosetta.variants import PositionNotFound, find_equivalent_residues
+
+    spec, resolves = _AGREEMENT[name]
+    cleaned = tmp_path / "clean.pdb"
+    clean_assembly(_spec_file(tmp_path / "raw.pdb", spec), cleaned)
+    residues = chain_residues(cleaned)
+    try:
+        verify_chain_content(residues, CHAINS, [40])
+        by_file = True
+    except ChainMismatch:
+        by_file = False
+    try:
+        find_equivalent_residues(_SpecPose(spec), 40, CHAINS)
+        by_pose = True
+    except PositionNotFound:
+        by_pose = False
+    assert by_file == by_pose == resolves
 
 
 # --------------------------------------------------------------------------------------------

@@ -242,6 +242,71 @@ def test_a_crash_while_replacing_outputs_leaves_no_manifest_vouching_for_them(rc
     assert not manifest_path_for(out).exists()
 
 
+def _guarded_run(rcsb, tmp_path, monkeypatch, rewrite):
+    """Run stage 06 with a back-mutation whose pose is faked and whose dump is rewritten by ``rewrite``.
+
+    No PyRosetta: the pose is a placeholder, ``apply_back_mutations`` does nothing, and
+    ``_dump_pose`` writes the staged cleaned file back out after ``rewrite`` has altered its text,
+    which is what a dump that renumbered or relabelled would do.
+    """
+    rcsb.serve(hexamer(tmp_path))
+    monkeypatch.setattr(s06, "_load_pose", lambda path, protocol: object())
+    monkeypatch.setattr(s06, "apply_back_mutations", lambda *a, **k: None)
+    monkeypatch.setattr(s06, "_dump_pose", lambda pose, path: path.write_text(rewrite(path.read_text())))
+    return run(make_cfg(back_mutations=[BackMutationCfg(3, "A", "K")]), tmp_path)
+
+
+def _renumber_chain_f(text):
+    return "\n".join(ln[:22] + f"{int(ln[22:26]) + 1:4d}" + ln[26:] if ln.startswith("ATOM") and ln[21] == "F" else ln
+                     for ln in text.splitlines()) + "\n"
+
+
+def _relabel_chain_f(text):
+    return "\n".join(ln[:21] + "G" + ln[22:] if ln.startswith("ATOM") and ln[21] == "F" else ln
+                     for ln in text.splitlines()) + "\n"
+
+
+def _drop_a_residue(text):
+    return "\n".join(ln for ln in text.splitlines() if not (ln.startswith("ATOM") and ln[21] == "F" and ln[22:26] == "   9")) + "\n"
+
+
+@pytest.mark.parametrize("rewrite", [_renumber_chain_f, _relabel_chain_f, _drop_a_residue],
+                         ids=["renumbered", "relabelled", "residue lost"])
+def test_a_dump_that_changes_chains_or_numbering_is_refused_and_commits_nothing(rcsb, tmp_path, monkeypatch, rewrite):
+    """The guard that stands between a Rosetta dump and every downstream stage's residue addressing."""
+    with pytest.raises(RuntimeError, match="changed the chains or their residue numbering"):
+        _guarded_run(rcsb, tmp_path, monkeypatch, rewrite)
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.iterdir()) == ["rcsb"]  # no prepared.pdb, sidecar, manifest or temp file
+
+
+def test_a_dump_that_preserves_chains_and_numbering_is_committed(rcsb, tmp_path, monkeypatch):
+    """The other half: the same fakes with an identity rewrite succeed, so the refusals above are the guard's."""
+    r = _guarded_run(rcsb, tmp_path, monkeypatch, lambda text: text)
+    assert r.skipped is False and (tmp_path / "out" / s06.OUTPUT).exists()
+
+
+def test_every_source_of_a_position_the_config_addresses_is_required():
+    base = dataclasses.replace(make_cfg(), pore_positions=[],
+                               docking=dataclasses.replace(make_cfg().docking, pore_constraint_residues=[]))
+    assert s06._required_positions(base) == []
+    assert s06._required_positions(dataclasses.replace(base, pore_positions=[37, 40])) == [37, 40]
+    with_anchor = dataclasses.replace(base, docking=dataclasses.replace(base.docking, pore_constraint_residues=[38, 42]))
+    assert s06._required_positions(with_anchor) == [38, 42]
+    with_mut = dataclasses.replace(base, structure=dataclasses.replace(
+        base.structure, back_mutations=[BackMutationCfg(25, "A", "K")]))
+    assert s06._required_positions(with_mut) == [25]
+    both = dataclasses.replace(with_anchor, pore_positions=[40, 42], structure=with_mut.structure)
+    assert s06._required_positions(both) == [25, 38, 40, 42]  # unioned, sorted, no duplicate
+
+
+def test_the_stage_refuses_a_structure_lacking_a_position_only_the_anchors_name(rcsb, tmp_path):
+    """Position 42 is a docking anchor, not a pore position: a chain set stopping at 41 must still be refused."""
+    rcsb.serve(write_assembly(tmp_path / "short.pdb1", CHAINS, layout="models", all_chains_residues=41))
+    with pytest.raises(ChainMismatch, match="position 42"):
+        run(make_cfg(), tmp_path)
+
+
 def test_a_dry_run_writes_nothing_and_does_not_fetch(rcsb, tmp_path):
     rcsb.serve(hexamer(tmp_path))
     r = run(make_cfg(), tmp_path, dry_run=True)

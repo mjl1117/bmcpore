@@ -237,6 +237,46 @@ def test_a_variant_whose_every_trial_failed_has_no_score():
     assert variants._keep_best([(nan, nan), (nan, 4.0)]) is None
 
 
+def _drive(totals):
+    """The loop in ``_run_protocol`` with fake trials: each trial is its own label, fa_rep is 10 + index."""
+    scored, best, handed = [], None, []
+    for k, total in enumerate(totals):
+        scored.append((total, 10.0 + k))
+        best = variants._running_best(scored, f"trial-{k}", best)
+    return variants._conclude(scored, best, handed.append), handed
+
+
+@pytest.mark.parametrize("totals,winner", [
+    ((-3.0,), 0),                                  # a single trial
+    ((-1.0, -9.0, -4.0, -2.0), 1),                 # the winner is neither first nor last
+    ((-1.0, -2.0, -9.0), 2),                       # the winner is last
+    ((-9.0, -2.0, -1.0), 0),                       # the winner is first
+    ((-5.0, -5.0, -4.0), 0),                       # a tie keeps the earliest
+    ((float("nan"), -2.0, -1.0), 1),               # a NaN first trial
+    ((-2.0, float("nan"), -3.0), 2),               # a NaN in the middle
+    ((-3.0, -2.0, float("nan")), 0),               # a NaN last trial
+])
+def test_the_pose_handed_over_is_the_trial_whose_score_was_reported(totals, winner):
+    """Total, fa_rep and pose come from one trial, in a default offline run."""
+    score, handed = _drive(totals)
+    assert handed == [f"trial-{winner}"]
+    assert score.total == totals[winner] and score.fa_rep == 10.0 + winner
+    assert len(score.trials) == len(totals)
+
+
+def test_no_pose_is_handed_over_and_the_score_is_nan_when_every_trial_failed():
+    nan = float("nan")
+    score, handed = _drive((nan, nan))
+    assert handed == []
+    assert math.isnan(score.total) and math.isnan(score.fa_rep)
+    assert score.total != 0.0
+
+
+def test_without_a_callback_the_score_is_unchanged():
+    score = variants._conclude([(-2.0, 1.0), (-5.0, 2.0)], None, None)
+    assert (score.total, score.fa_rep) == (-5.0, 2.0)
+
+
 def test_a_tie_keeps_the_earliest_trial():
     assert variants._keep_best([(-5.0, 9.0), (-5.0, 1.0), (-4.0, 0.0)]) == 0
 

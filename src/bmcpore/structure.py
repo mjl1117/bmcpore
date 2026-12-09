@@ -34,6 +34,7 @@ import requests
 
 from bmcpore import __version__
 from bmcpore.config import BackMutationCfg
+from bmcpore.numbering import is_blank_icode
 from bmcpore.rosetta.protocol import ScoreProtocol
 from bmcpore.rosetta.variants import CANONICAL_AAS, find_equivalent_residues, score_variant
 
@@ -307,7 +308,7 @@ def verify_chain_content(
         faults.append("the equivalent chains hold different numbers of residues ("
                       + ", ".join(f"{c}: {n}" for c, n in counts.items()) + ")")
     for pos in positions:
-        bad = [c for c in chains if sum(1 for n, i, _ in residues.get(c, []) if n == pos and not i) != 1]
+        bad = [c for c in chains if sum(1 for n, i, _ in residues.get(c, []) if n == pos and is_blank_icode(i)) != 1]
         if bad:
             faults.append(f"position {pos} is not exactly one residue (blank insertion code) in chain(s) {', '.join(bad)}")
     if faults:
