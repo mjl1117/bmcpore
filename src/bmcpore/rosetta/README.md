@@ -10,5 +10,5 @@ PyRosetta, which is licensed and absent from CI, so the tests that need it canno
 | `protocol.py` | `ScoreProtocol`, the frozen settings every score depends on; `VariantScore`; `classify_clash` and `trial_spread` | no |
 | `session.py` | Install discovery (`rosetta_database()`, `find_molfile_to_params()`) and a once-only `init_session()`. PyRosetta is imported lazily, so the module loads without a licence | yes |
 | `variants.py` | `score_variant()` and the mutation primitive, used for both baseline and mutant | yes |
-| `geometry.py` | Pore axis, distance to the axis, pore diameter | no |
-| `docking.py` | Constrained docking, with constraint terms stripped before scoring | yes |
+| `geometry.py` | Pore axis, distance to the axis, pore diameter, which face is concave, what is inside the funnel | no |
+| `docking.py` | `dock_variant()` in three modes (pore, funnel, unconstrained), with the restraints stripped before scoring and unable to be scored | yes |

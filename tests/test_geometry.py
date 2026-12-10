@@ -1,11 +1,18 @@
 """Pore geometry, tested on constructed shapes whose answers are known analytically (the oracle is the
 construction, never a second implementation of the eigendecomposition). Pure numpy: no PyRosetta."""
 import math
+import warnings
 
 import numpy as np
 import pytest
 
-from bmcpore.rosetta.geometry import distance_to_axis, pore_axis, pore_diameter
+from bmcpore.rosetta.geometry import (
+    concave_face,
+    distance_to_axis,
+    in_funnel,
+    pore_axis,
+    pore_diameter,
+)
 
 Z = np.array([0.0, 0.0, 1.0])
 CHAINS = list("ABCDEF")
@@ -298,3 +305,164 @@ def test_a_nonfinite_centroid_or_axis_makes_the_diameter_nan():
         ([nan, 0, 0], Z), ([inf, 0, 0], Z), (np.zeros(3), [nan, 0, 1]), (np.zeros(3), [inf, 0, 0]),
     ]:
         assert math.isnan(pore_diameter(lining, np.array(centroid, float), np.array(axis, float)))
+
+
+# --------------------------------------------------------------------------------------------
+# Which face is concave, and what counts as inside the funnel
+# --------------------------------------------------------------------------------------------
+
+def bowl(depth=16.0, rim_radius=18.0, axis_thickness=5.8, rim_thickness=28.0, n=40):
+    """A bowl opening along +z, built from its two surfaces, with 3NGK's measured proportions.
+
+    DELIBERATE INDEPENDENT ORACLE: the shape is built opening along +z, so which face is concave is
+    known from the construction and is not recomputed from the code under test. The top surface
+    rises from 0 on the axis to ``depth`` at the rim (so the surface recedes by ``depth`` going
+    inward, the concave side); the bottom surface thickens outward from ``axis_thickness`` to
+    ``rim_thickness``, which leaves the convex side receding by only
+    ``rim_thickness - axis_thickness - depth`` (6.2 A at these numbers, as measured on 3NGK).
+    """
+    r = np.linspace(0.0, rim_radius, n)
+    theta = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+    rr, tt = np.meshgrid(r, theta)
+    rr, tt = rr.ravel(), tt.ravel()
+    top = depth * (rr / rim_radius) ** 2
+    bottom = top - (axis_thickness + (rim_thickness - axis_thickness) * rr / rim_radius)
+    xy = np.column_stack([rr * np.cos(tt), rr * np.sin(tt)])
+    return np.vstack([np.column_stack([xy, top]), np.column_stack([xy, bottom])])
+
+
+def test_the_concave_face_of_a_synthetic_bowl_is_the_side_it_opens_towards():
+    # ORACLE: the bowl is built opening along +z (see `bowl`), so the answer is known by construction.
+    coords = bowl(depth=16.0, rim_radius=18.0)
+    centroid, axis = pore_axis(hexagon_in_xy_plane(10.0), CHAINS)
+    assert np.dot(concave_face(coords, centroid, axis), [0, 0, 1]) > 0.99
+
+
+def test_the_concave_face_does_not_depend_on_the_sign_of_the_axis():
+    # The pore_axis contract: the sign is an arbitrary convention, so direction must come from the
+    # structure. Flipping the axis must not flip which face is concave.
+    coords, centroid = bowl(), np.zeros(3)
+    up = np.array([0.0, 0.0, 1.0])
+    assert np.allclose(concave_face(coords, centroid, up), concave_face(coords, centroid, -up))
+    assert np.allclose(concave_face(coords, centroid, up), up)
+
+
+def test_a_bowl_opening_the_other_way_gives_the_other_face():
+    # Guards against a function that returns +axis whatever it is given: the same bowl mirrored in z
+    # must come back as -z.
+    coords = bowl()
+    mirrored = coords * np.array([1.0, 1.0, -1.0])
+    assert np.allclose(concave_face(mirrored, np.zeros(3), Z), -Z)
+
+
+def test_the_concave_face_is_returned_as_a_unit_vector_along_the_given_axis():
+    coords = bowl()
+    face = concave_face(coords, np.zeros(3), 7.0 * Z)
+    assert np.linalg.norm(face) == pytest.approx(1.0)
+
+
+def test_the_concave_face_of_a_tilted_translated_bowl_follows_the_structure():
+    # ORACLE: the same bowl rotated 30 degrees about y opens along the rotated +z, [sin30, 0, cos30],
+    # and moving it does not change which way it opens.
+    coords = tilted(bowl(), 30) + np.array([40.0, -12.0, 5.0])
+    centroid, axis = pore_axis(tilted(hexagon_in_xy_plane(10.0), 30) + np.array([40.0, -12.0, 5.0]), CHAINS)
+    assert np.allclose(concave_face(coords, centroid, axis), [0.5, 0.0, math.sqrt(3) / 2], atol=1e-6)
+
+
+def test_a_slab_with_no_funnel_on_either_face_has_no_concave_face():
+    # ORACLE: two flat parallel surfaces recede by exactly nothing on both sides, so neither face is
+    # the concave one. NaN is "no data"; a guessed direction would put the funnel mode on an
+    # arbitrary face of a structure that has no funnel.
+    r = np.linspace(0.0, 18.0, 40)
+    theta = np.linspace(0.0, 2 * math.pi, 40, endpoint=False)
+    rr, tt = np.meshgrid(r, theta)
+    xy = np.column_stack([rr.ravel() * np.cos(tt.ravel()), rr.ravel() * np.sin(tt.ravel())])
+    slab = np.vstack([np.column_stack([xy, np.full(len(xy), 4.0)]),
+                      np.column_stack([xy, np.full(len(xy), -4.0)])])
+    assert np.isnan(concave_face(slab, np.zeros(3), Z)).all()
+
+
+def test_an_annulus_with_nothing_near_the_axis_has_no_concave_face():
+    # The recession is a comparison between the rim and the axis. With no atom near the axis there is
+    # nothing to compare, and answering from the rim alone would be an invention.
+    theta = np.linspace(0.0, 2 * math.pi, 60, endpoint=False)
+    rr = np.linspace(17.0, 18.0, 5)
+    rr, tt = np.meshgrid(rr, theta)
+    rr, tt = rr.ravel(), tt.ravel()
+    annulus = np.column_stack([rr * np.cos(tt), rr * np.sin(tt), 3.0 * np.cos(2 * tt)])
+    assert np.isnan(concave_face(annulus, np.zeros(3), Z)).all()
+
+
+def test_no_coordinates_or_a_nonfinite_one_gives_no_concave_face():
+    assert np.isnan(concave_face(np.empty((0, 3)), np.zeros(3), Z)).all()
+    broken = bowl()
+    broken[17, 1] = np.nan
+    assert np.isnan(concave_face(broken, np.zeros(3), Z)).all()
+    assert np.isnan(concave_face(bowl(), np.array([np.nan, 0.0, 0.0]), Z)).all()
+    assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([np.inf, 0.0, 1.0]))).all()
+
+
+def test_atoms_only_on_the_axis_have_no_concave_face():
+    on_axis = np.column_stack([np.zeros(5), np.zeros(5), np.linspace(-4, 4, 5)])
+    assert np.isnan(concave_face(on_axis, np.zeros(3), Z)).all()
+
+
+def test_a_zero_axis_has_no_concave_face_and_is_refused():
+    with pytest.raises(ValueError, match="zero length"):
+        concave_face(bowl(), np.zeros(3), np.zeros(3))
+
+
+def test_the_funnel_holds_points_past_the_mid_plane_and_inside_the_radius():
+    # ORACLE: written-out points. 18.0 is the shipped funnel_radius.
+    assert in_funnel(np.array([0.0, 0.0, 5.0]), np.zeros(3), Z, Z, 18.0)
+    assert in_funnel(np.array([17.0, 0.0, 0.5]), np.zeros(3), Z, Z, 18.0)
+    assert not in_funnel(np.array([19.0, 0.0, 5.0]), np.zeros(3), Z, Z, 18.0)  # outside the rim
+    assert not in_funnel(np.array([0.0, 0.0, -5.0]), np.zeros(3), Z, Z, 18.0)  # the convex side
+    assert not in_funnel(np.array([0.0, 0.0, 0.0]), np.zeros(3), Z, Z, 18.0)   # exactly mid-plane
+
+
+def test_the_funnel_follows_the_face_not_the_axis_sign():
+    # The same point, the same axis, the opposite concave face: the answer must flip with the face.
+    point = np.array([1.0, 0.0, 5.0])
+    assert in_funnel(point, np.zeros(3), Z, Z, 18.0)
+    assert not in_funnel(point, np.zeros(3), Z, -Z, 18.0)
+    assert in_funnel(point, np.zeros(3), -Z, Z, 18.0)  # axis sign alone changes nothing
+
+
+def test_the_funnel_is_measured_from_the_centroid():
+    centroid = np.array([10.0, 10.0, 10.0])
+    assert in_funnel(np.array([10.0, 10.0, 15.0]), centroid, Z, Z, 18.0)
+    assert not in_funnel(np.array([10.0, 10.0, 5.0]), centroid, Z, Z, 18.0)
+    assert not in_funnel(np.array([40.0, 10.0, 15.0]), centroid, Z, Z, 18.0)
+
+
+def test_a_point_with_no_coordinates_is_not_in_the_funnel():
+    assert not in_funnel(np.array([np.nan, 0.0, 5.0]), np.zeros(3), Z, Z, 18.0)
+    assert not in_funnel(np.array([0.0, 0.0, 5.0]), np.array([np.nan, 0.0, 0.0]), Z, Z, 18.0)
+    assert not in_funnel(np.array([0.0, 0.0, 5.0]), np.zeros(3), Z, np.array([np.nan, 0.0, 1.0]), 18.0)
+
+
+def test_a_funnel_needs_a_positive_radius_and_a_face_along_the_axis():
+    point = np.array([0.0, 0.0, 5.0])
+    for bad in (0.0, -1.0):
+        with pytest.raises(ValueError, match="max_radius"):
+            in_funnel(point, np.zeros(3), Z, Z, bad)
+    with pytest.raises(ValueError, match="along axis"):
+        in_funnel(point, np.zeros(3), Z, np.array([1.0, 0.0, 0.0]), 18.0)
+    with pytest.raises(ValueError, match="along axis"):
+        in_funnel(point, np.zeros(3), Z, np.array([0.3, 0.0, 0.95]), 18.0)
+
+
+def test_no_numpy_warning_is_emitted_on_the_documented_nonfinite_paths():
+    # Parked finding P41: the NaN these return is right, but it used to arrive through a divide by a
+    # non-finite norm, which made numpy warn. A library should not warn on a documented path.
+    nan, inf = float("nan"), float("inf")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert math.isnan(distance_to_axis(np.array([1.0, 0, 0]), np.zeros(3), np.array([nan, 0, 1])))
+        assert math.isnan(distance_to_axis(np.array([1.0, 0, 0]), np.zeros(3), np.array([inf, 0, 0])))
+        assert math.isnan(distance_to_axis(np.array([nan, 0, 0]), np.zeros(3), Z))
+        assert math.isnan(distance_to_axis(np.array([1.0, 0, 0]), np.array([inf, 0, 0]), Z))
+        assert math.isnan(pore_diameter(np.array([[3.0, 0, 0]]), np.zeros(3), np.array([inf, 0, 0])))
+        assert math.isnan(pore_diameter(np.array([[inf, 0, 0], [3.0, 0, 0]]), np.zeros(3), Z))
+        assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([nan, 0, 1]))).all()

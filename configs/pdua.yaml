@@ -75,6 +75,16 @@ docking:
   translation_range: 2.0     # Angstroms; rigid-body translation per perturbation
   rotation_range: 45.0       # degrees; rigid-body rotation per perturbation
   mc_kt: 1.0                 # Monte Carlo temperature in kT
+  # Which question the docking asks (design 5.3): `pore` restrains the ligand toward the restraint
+  # residues above, `funnel` holds it in the funnel on the concave face, `unconstrained` restrains it
+  # not at all. The concave face is derived from the structure, never from the sign of the pore axis,
+  # which is an arbitrary convention.
+  mode: pore
+  # Angstroms from the pore axis that the funnel mode searches. A compute and scope decision informed by
+  # a measurement, not a measured constant: the funnel rim on 3NGK is about 18 A out, and this gives the
+  # funnel search that much of the concave face and no more. Widening it searches more face for
+  # proportionally more sampling; it does not make the funnel wider.
+  funnel_radius: 18.0
   tiers:
     primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
       positions: pore

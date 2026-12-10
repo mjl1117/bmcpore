@@ -281,6 +281,42 @@ def test_the_shipped_restraint_and_scanned_set_currently_agree(config):
     assert cfg.docking.pore_constraint_residues == cfg.pore_positions
 
 
+@pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
+def test_both_shipped_configs_dock_at_the_pore_with_the_same_funnel_radius(config):
+    # Deliberate independent oracle: the shipped values written out. Both regimes, because pduj.yaml
+    # has twice carried a stale value that pdua.yaml had corrected.
+    cfg = load_config(CONFIGS / config)
+    assert cfg.docking.mode == "pore"
+    assert cfg.docking.funnel_radius == 18.0
+
+
+def test_a_docking_mode_the_pipeline_does_not_have_is_refused(tmp_path):
+    for bad in ("Pore", "blind", "", "pore funnel"):
+        data = {**MINIMAL, "docking": {**MINIMAL["docking"], "mode": bad}}
+        with pytest.raises(ConfigError, match="docking.mode"):
+            load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("mode", ["pore", "funnel", "unconstrained"])
+def test_each_of_the_three_modes_loads(tmp_path, mode):
+    data = {**MINIMAL, "docking": {**MINIMAL["docking"], "mode": mode}}
+    assert load_config(_write(tmp_path, data)).docking.mode == mode
+
+
+def test_a_funnel_radius_that_bounds_no_funnel_is_refused(tmp_path):
+    for bad in (0.0, -18.0):
+        data = {**MINIMAL, "docking": {**MINIMAL["docking"], "funnel_radius": bad}}
+        with pytest.raises(ConfigError, match="funnel_radius"):
+            load_config(_write(tmp_path, data))
+
+
+def test_a_config_written_before_the_modes_existed_loads_as_the_pore_run(tmp_path):
+    # The defaults are what an older regime file meant, not a new behaviour it never asked for.
+    assert "mode" not in MINIMAL["docking"] and "funnel_radius" not in MINIMAL["docking"]
+    cfg = load_config(_write(tmp_path, MINIMAL))
+    assert cfg.docking.mode == "pore" and cfg.docking.funnel_radius == 18.0
+
+
 def test_the_old_restraint_key_is_refused_so_a_stale_pair_cannot_be_misread(tmp_path):
     old = {**MINIMAL, "docking": {k: v for k, v in MINIMAL["docking"].items() if k != "pore_constraint_range"}
            | {"pore_constraint_residues": [1, 4]}}

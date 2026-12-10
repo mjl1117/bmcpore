@@ -95,6 +95,12 @@ class SymmetryCfg:
 # The closed set of `docking.tiers.*.positions` values; load_config rejects anything else.
 TIER_POSITION_SETS = ("pore", "selected", "selected_minus_pore", "all")
 
+# The closed set of `docking.mode` values; load_config rejects anything else. One mode per question
+# (design 5.3): `pore` restrains the ligand toward the pore residues, `funnel` holds it in the funnel on
+# the concave face, `unconstrained` restrains it not at all. `bmcpore.rosetta.docking.DockMode` is the
+# same set as a type, and a test pins the two together.
+DOCK_MODES = ("pore", "funnel", "unconstrained")
+
 
 @dataclass(frozen=True)
 class TierCfg:
@@ -119,6 +125,15 @@ class DockingCfg:
     mc_kt: float
     tiers: dict[str, TierCfg]
     promote: bool
+    # Which question the docking asks: one of DOCK_MODES. Defaulted rather than required so that a
+    # config written before the funnel and unconstrained modes existed still loads, and loads as what
+    # it meant: the pore-restrained run.
+    mode: str = "pore"
+    # Angstroms from the axis, bounding the funnel mode's restraint and reported as the funnel it
+    # searched. A compute and scope decision informed by a measurement, NOT a measured constant: the
+    # funnel rim on 3NGK is about 18 A out, and this says the funnel search is given that much of the
+    # concave face and no more. Widen it to search more of the face, at proportionally more sampling.
+    funnel_radius: float = 18.0
 
 
 @dataclass(frozen=True)
@@ -287,6 +302,15 @@ def _validate(cfg: RegimeConfig) -> None:
     chains = cfg.symmetry.equivalent_chains
     if not chains or len(set(chains)) != len(chains):
         raise ConfigError(f"symmetry.equivalent_chains: must be non-empty and unique, got {chains!r}")
+    if cfg.docking.mode not in DOCK_MODES:
+        raise ConfigError(
+            f"{cfg.regime}: docking.mode {cfg.docking.mode!r} is not one of {list(DOCK_MODES)}"
+        )
+    if not cfg.docking.funnel_radius > 0:
+        raise ConfigError(
+            f"{cfg.regime}: docking.funnel_radius must be positive to bound a funnel, got "
+            f"{cfg.docking.funnel_radius}"
+        )
     for name, tier in cfg.docking.tiers.items():
         if tier.positions not in TIER_POSITION_SETS:
             raise ConfigError(

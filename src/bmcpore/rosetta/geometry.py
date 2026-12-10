@@ -1,4 +1,5 @@
-"""Where the pore axis runs, how far a point lies from it, and how wide the aperture is.
+"""Where the pore axis runs, how far a point lies from it, how wide the aperture is, and which of
+the shell's two faces is the concave one.
 
 Pure: numpy only, nothing here imports PyRosetta, so it is tested on constructed geometry.
 """
@@ -21,6 +22,15 @@ _DEGENERATE_RATIO = 1e-2
 _MAX_OFF_PLANE_FRACTION = 0.1
 # Components within this relative margin of the largest count as tied, and the first index wins.
 _TIE_MARGIN = 1e-9
+
+# The two in-plane radial bands ``concave_face`` compares, as fractions of the largest in-plane radius
+# found in the input. Fractions of the radius, deliberately not quantiles of it: atoms crowd toward
+# large radius (area grows with r), so the 10th percentile of a real shell's radii is still far out in
+# the disc, and a quantile-defined "near the axis" band would not be near the axis at all. On 3NGK's
+# ~28 A rim these put the near-axis band inside 7 A, which is the pore and its mouth, and the rim band
+# outside 21 A.
+_AXIS_BAND = 0.25
+_RIM_BAND = 0.75
 
 
 def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -94,13 +104,23 @@ def distance_to_axis(point: np.ndarray, centroid: np.ndarray, axis: np.ndarray) 
 
     Displacement along the axis does not count. 0.0 is a real measurement (the point is on the axis);
     non-finite input gives NaN, never 0.0. ``axis`` need not be unit length but must not be zero.
+
+    Non-finite input returns NaN from an explicit test rather than by letting the arithmetic produce
+    it: dividing a non-finite axis by its non-finite norm, or subtracting two infinities, yields the
+    right NaN but emits a numpy RuntimeWarning while doing it, and a library should not warn on a
+    documented path. A zero axis is still refused first, non-finite point or not.
     """
     axis = np.asarray(axis, dtype=float)
     norm = np.linalg.norm(axis)
     if norm == 0:
         raise ValueError("axis has zero length")
+    point = np.asarray(point, dtype=float)
+    centroid = np.asarray(centroid, dtype=float)
+    if not (np.isfinite(norm) and np.isfinite(axis).all() and np.isfinite(point).all()
+            and np.isfinite(centroid).all()):
+        return float("nan")
     unit = axis / norm
-    offset = np.asarray(point, dtype=float) - np.asarray(centroid, dtype=float)
+    offset = point - centroid
     return float(np.linalg.norm(offset - np.dot(offset, unit) * unit))
 
 
@@ -127,3 +147,111 @@ def pore_diameter(lining_coords: np.ndarray, centroid: np.ndarray, axis: np.ndar
     if not np.isfinite(lining).all():
         return float("nan")
     return 2.0 * min(distance_to_axis(p, centroid, axis) for p in lining)
+
+
+def _unit_axis(axis: np.ndarray) -> np.ndarray:
+    """``axis`` as a unit vector; refuses a zero one, as ``distance_to_axis`` does.
+
+    A non-finite axis has no direction, so it comes back as NaNs for the caller to decide about,
+    tested for rather than divided (which gives the same NaNs with a numpy warning).
+    """
+    axis = np.asarray(axis, dtype=float)
+    norm = np.linalg.norm(axis)
+    if norm == 0:
+        raise ValueError("axis has zero length")
+    if not (np.isfinite(norm) and np.isfinite(axis).all()):
+        return np.full(3, float("nan"))
+    return axis / norm
+
+
+def concave_face(all_coords: np.ndarray, centroid: np.ndarray, axis: np.ndarray) -> np.ndarray:
+    """The unit vector along ``axis`` that points out of the shell's CONCAVE face.
+
+    ``all_coords`` is every atom the shell is to be judged from, ``(N, 3)``; ``centroid`` and
+    ``axis`` come from :func:`pore_axis`.
+
+    The criterion, measured and not assumed: the concave face is the axial direction in which the
+    surface recedes further as the in-plane radius falls. For each direction along the axis the
+    surface is the extreme coordinate along it, taken once in a band near the axis and once in a band
+    at the rim (``_AXIS_BAND``, ``_RIM_BAND``); the recession is how far the surface has fallen back
+    between the two, and the direction with the larger recession is the concave one. On 3NGK the
+    concave direction's surface falls from +15.2 A at the rim to -1.1 A on the axis, about 16 A,
+    against roughly 6 A on the convex side: a 2.5-fold margin, so the measure is unambiguous on real
+    input.
+
+    **This reads the structure only.** It never reads the sign ``pore_axis`` returned, which is an
+    arbitrary convention with no physical meaning (see :func:`pore_axis`), so flipping that sign
+    cannot flip which face comes back concave. "The concave side" is a directional claim, and this
+    is where the direction is established.
+
+    Returns a vector of NaNs ("no data"), never a guessed direction, when the question has no answer
+    from these coordinates: no atoms, a non-finite coordinate, every atom on the axis, either band
+    empty (nothing near the axis to compare the rim with), or the two recessions exactly tied, which
+    is what a flat slab with no funnel on either face gives.
+    """
+    coords = np.asarray(all_coords, dtype=float).reshape(-1, 3)
+    unit = _unit_axis(axis)
+    centroid = np.asarray(centroid, dtype=float)
+    no_data = np.full(3, float("nan"))
+    if len(coords) == 0 or not (np.isfinite(coords).all() and np.isfinite(unit).all()
+                                and np.isfinite(centroid).all()):
+        return no_data
+
+    offset = coords - centroid
+    along = offset @ unit
+    radius = np.linalg.norm(offset - np.outer(along, unit), axis=1)
+    widest = radius.max()
+    if widest == 0:
+        return no_data  # every atom on the axis: there is no in-plane radius that could fall
+    near_axis = radius <= _AXIS_BAND * widest
+    at_rim = radius >= _RIM_BAND * widest
+    if not near_axis.any() or not at_rim.any():
+        return no_data
+
+    # Along +axis the surface is the largest coordinate; along -axis it is the smallest, so that
+    # direction's recession is written with the signs reversed rather than by negating the axis.
+    recession_plus = float(along[at_rim].max() - along[near_axis].max())
+    recession_minus = float(along[near_axis].min() - along[at_rim].min())
+    scale = max(abs(recession_plus), abs(recession_minus))
+    if abs(recession_plus - recession_minus) <= _TIE_MARGIN * scale:
+        return no_data
+    return unit if recession_plus > recession_minus else -unit
+
+
+def in_funnel(
+    point: np.ndarray,
+    centroid: np.ndarray,
+    axis: np.ndarray,
+    face: np.ndarray,
+    max_radius: float,
+) -> bool:
+    """True when ``point`` lies on the ``face`` side of the ring and within ``max_radius`` of the axis.
+
+    ``face`` is :func:`concave_face`'s answer for the funnel, so "on the face side" means strictly
+    past the ring's mid-plane in that direction: a point exactly on the mid-plane is not in the
+    funnel, because which side it would descend is not decided.
+
+    ``face`` must lie along ``axis`` (either sign); anything else is a caller error, not a point
+    outside the funnel, because the funnel's mouth is defined with respect to the pore axis.
+
+    A non-finite point, centroid or face returns False. This is not a measurement that can be NaN:
+    the question is whether a point is inside a region, and a point with no coordinates is not known
+    to be inside one.
+    """
+    if not max_radius > 0:
+        raise ValueError(f"max_radius must be positive to bound a funnel; got {max_radius}")
+    unit = _unit_axis(axis)
+    face_unit = _unit_axis(face)
+    if not np.isfinite(face_unit).all():
+        return False
+    if not np.isfinite(unit).all():
+        raise ValueError("axis is not finite, so the funnel has no mouth to be inside of")
+    if abs(float(face_unit @ unit)) < 1 - 1e-6:
+        raise ValueError("face must lie along axis; the funnel mouth is defined about the pore axis")
+    point = np.asarray(point, dtype=float)
+    centroid = np.asarray(centroid, dtype=float)
+    if not (np.isfinite(point).all() and np.isfinite(centroid).all()):
+        return False
+    if float((point - centroid) @ face_unit) <= 0:
+        return False
+    return distance_to_axis(point, centroid, unit) < max_radius

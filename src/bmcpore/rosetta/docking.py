@@ -1,0 +1,636 @@
+"""Dock one ligand into one variant, at the pore, in the funnel, or with no hypothesis imposed.
+
+Stage 09 calls :func:`dock_variant` once per variant per ligand per site. Three things here are
+load-bearing, and each has a test that fails if it is removed.
+
+**A restraint is never scored as affinity.** Restraints bias the *search*; they are not part of the
+answer. Two independent guards, one each:
+
+* :func:`interface_dg` scores with the constraint terms of the score function set to zero, so an
+  attached restraint cannot contribute to a reported interface energy even if one is still there.
+* :func:`dock_variant` strips the restraints off the pose before it is scored at all.
+
+Either alone would hide the other's failure, which is why both exist and are tested apart. The bug
+they exist to make unrepresentable is the docking analogue of the project's worst one, a stage over:
+a restraint left in the score function would make every constrained variant look better by a roughly
+constant amount, and the result would be plausible, publishable and entirely artefactual.
+
+**The unconstrained mode attaches nothing.** Not a weaker restraint, not the pore restraint with a
+wider tolerance: no constraint at all. A blind search that silently inherited the pore restraints
+would present as a successful global search while in fact being pinned to the pore. What it does get
+is a wider translation range (``_UNCONSTRAINED_TRANSLATION_FACTOR``), because with nothing pulling
+the ligand anywhere it has to find a site by sampling; how many trajectories it is given is the
+caller's decision (stage 09's tiers), and this function never silently overrides the count it was
+handed.
+
+**The trajectories are independent.** Each one re-seeds Rosetta's generators from its own seed and
+starts from its own clone of the caller's pose, so trajectory 2 begins where trajectory 1 did and
+not where it ended. Sharing the pose would collapse the spread between trajectories toward zero and
+make the sampling look converged when it is not. The caller's pose is never modified, exactly as in
+:mod:`bmcpore.rosetta.variants`, and the aggregation over trajectories is that module's
+(``_run_trials``, ``usable_trials``, ``trial_spread``), not a second implementation of it.
+
+NaN is "no data" and 0.0 is a measured zero, throughout: a trajectory that failed reports NaN and
+never 0.0, while a ligand genuinely touching a pore atom reports a real 0.0 distance.
+
+PyRosetta is licensed and is not shipped with bmcpore, so it is imported lazily, inside the
+functions that need it; this module imports with no licence present, and everything in it that is
+pure numpy is tested without one.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+
+from bmcpore.config import DOCK_MODES
+from bmcpore.rosetta.geometry import concave_face, distance_to_axis, in_funnel, pore_axis
+from bmcpore.rosetta.protocol import ScoreProtocol
+from bmcpore.rosetta.session import init_session
+from bmcpore.rosetta.variants import _run_trials, find_equivalent_residues
+
+if TYPE_CHECKING:
+    from bmcpore.config import DockingCfg
+
+#: The three questions a docking run can ask; the same set as ``config.DOCK_MODES``.
+DockMode = Literal["pore", "funnel", "unconstrained"]
+
+# Rigid-body perturbations per trajectory, and how often the flexible sidechains are repacked inside
+# that loop. Both are protocol constants rather than config keys: no regime has asked to vary them,
+# and a sampling depth that differed between regimes would make their docking scores incomparable.
+# The number of TRAJECTORIES, which is what a stage-09 tier actually buys, is the caller's argument.
+_MC_CYCLES = 50
+_PACK_INTERVAL = 25
+
+# A protein residue counts as contacting the ligand when any pair of their heavy atoms is within this
+# many angstroms. 4.5 A is the usual heavy-atom contact cut-off (a hydrogen bond plus its donor and
+# acceptor radii); `contacts` is a descriptive count for reading a pose, never a criterion anything
+# downstream decides on.
+_CONTACT_DISTANCE = 4.5
+
+# The unconstrained mode's translation range, as a multiple of the configured one. With a restraint,
+# 2 A steps explore the restrained neighbourhood; with none, the ligand has to cross the structure to
+# find a site at all, and 2 A steps would report "no site" for want of sampling rather than for want
+# of a site. It widens the step, not the trajectory count: see the module docstring.
+_UNCONSTRAINED_TRANSLATION_FACTOR = 5.0
+
+# The fraction of usable trajectories, best-scoring first, whose placements `ligand_rmsd` averages
+# over. Half, rounded up, never fewer than two: the measure is how far apart the best answers of
+# independent runs fall, so it has to be a comparison between runs (one run has no spread, which is
+# NaN and not 0.0) and it has to be about the answers rather than about the whole sampled cloud.
+_CONVERGED_FRACTION = 0.5
+
+# A trajectory's seed is ``protocol.seed * _SEED_STRIDE + index``, reduced modulo _SEED_MODULUS. The
+# stride is a different prime from the ddG scan's, so a docking trajectory does not replay the random
+# stream of the ddG trial with the same index under the same protocol seed; the modulus keeps the
+# result inside the signed 32-bit range Rosetta reads a seed into.
+_SEED_STRIDE = 2_000_003
+_SEED_MODULUS = 2**31 - 1
+
+
+@dataclass(frozen=True)
+class DockResult:
+    """One variant's docking result: the kept trajectory's energy and placement, and every score.
+
+    ``interface_dg`` is the kept (lowest) trajectory's interface energy, in Rosetta energy units,
+    scored with no restraint contributing. ``trajectories`` holds every trajectory's interface
+    energy, failures included as NaN, so a caller can ask ``usable_trials`` and ``trial_spread``
+    about the sampling. The four placement fields describe the kept trajectory's ligand:
+    ``min_distance_to_pore`` is the smallest heavy-atom distance between the ligand and the pore
+    restraint residues, ``distance_from_axis`` is the ligand centroid's perpendicular distance from
+    the pore axis, ``on_concave_face`` says whether that centroid lies past the ring's mid-plane on
+    the concave side, and ``contacts`` counts the protein residues touching the ligand.
+    """
+
+    interface_dg: float
+    min_distance_to_pore: float
+    distance_from_axis: float
+    on_concave_face: bool
+    ligand_rmsd: float
+    contacts: int
+    trajectories: tuple[float, ...]
+
+
+# --------------------------------------------------------------------------------------------
+# Pure geometry of the measurements and of the funnel restraint. No PyRosetta.
+# --------------------------------------------------------------------------------------------
+
+def min_pair_distance(a: np.ndarray, b: np.ndarray) -> float:
+    """The smallest distance between any point of ``a`` and any point of ``b``.
+
+    NaN when either side is empty or holds a non-finite coordinate ("no data"); 0.0 when two atoms
+    genuinely coincide. A non-finite coordinate is not skipped: this is a minimum over parts of one
+    structure, so the missing atom may be the closest one, and dropping it would overstate the gap.
+    """
+    a = np.asarray(a, dtype=float).reshape(-1, 3)
+    b = np.asarray(b, dtype=float).reshape(-1, 3)
+    if len(a) == 0 or len(b) == 0 or not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return float("nan")
+    return float(np.sqrt(((a[:, None, :] - b[None, :, :]) ** 2).sum(axis=2)).min())
+
+
+def count_contacts(
+    ligand_coords: np.ndarray,
+    residue_coords: Sequence[np.ndarray],
+    cutoff: float = _CONTACT_DISTANCE,
+) -> int:
+    """How many entries of ``residue_coords`` have an atom within ``cutoff`` of the ligand.
+
+    Residues, not atom pairs: a count of pairs would rise with the size of the sidechains rather
+    than with the number of partners, and would not compare between variants.
+    """
+    if not cutoff > 0:
+        raise ValueError(f"cutoff must be positive to define a contact; got {cutoff}")
+    return sum(1 for res in residue_coords if min_pair_distance(ligand_coords, res) <= cutoff)
+
+
+def placement_rmsd(a: np.ndarray, b: np.ndarray) -> float:
+    """RMSD between two placements of the same ligand, atom by atom, with NO superposition.
+
+    The two placements are compared where they sit in the receptor's frame. Superposing them first
+    would erase exactly what is being measured — whether two independent runs put the ligand in the
+    same place — and would report the ligand's internal geometry instead, which rigid-body docking
+    never changes. Mismatched atom counts are a caller error, not a large RMSD.
+    """
+    a = np.asarray(a, dtype=float).reshape(-1, 3)
+    b = np.asarray(b, dtype=float).reshape(-1, 3)
+    if a.shape != b.shape:
+        raise ValueError(f"placements have {len(a)} and {len(b)} atoms; they are not the same ligand")
+    if len(a) == 0 or not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return float("nan")
+    return float(np.sqrt(((a - b) ** 2).sum(axis=1).mean()))
+
+
+def convergence_rmsd(placements: Sequence[tuple[float, np.ndarray]]) -> float:
+    """How far apart the best-scoring trajectories put the ligand: the mean pairwise RMSD among them.
+
+    ``placements`` is ``(score, coords)`` per trajectory, a NaN score marking a trajectory that
+    produced no data. The best ``_CONVERGED_FRACTION`` of the usable ones (rounded up, never fewer
+    than two) are compared with each other.
+
+    Fewer than two usable trajectories returns NaN, never 0.0: one run cannot disagree with itself,
+    and 0.0 would read as a measured perfect convergence. This mirrors
+    :func:`bmcpore.rosetta.protocol.trial_spread`, which says the same about a single trial.
+
+    Why the best ones and not all of them: the question is whether independent runs AGREE ON THE
+    ANSWER. Averaging over every trajectory would measure the width of the sampled cloud, which gets
+    wider with more sampling, so a better-sampled run would score as less converged. It remains a
+    statistical claim about one seeded protocol, not a guarantee for every input.
+    """
+    usable = [(score, coords) for score, coords in placements if not math.isnan(score)]
+    if len(usable) < 2:
+        return float("nan")
+    keep = max(2, math.ceil(_CONVERGED_FRACTION * len(usable)))
+    best = [coords for _, coords in sorted(usable, key=lambda p: p[0])[:keep]]
+    pairs = [placement_rmsd(best[i], best[j]) for i in range(len(best)) for j in range(i + 1, len(best))]
+    return float(np.mean(pairs))
+
+
+def funnel_ball(centroid: np.ndarray, face: np.ndarray, max_radius: float) -> tuple[np.ndarray, float]:
+    """The ``(centre, radius)`` of the ball the funnel restraint holds the ligand inside.
+
+    Centred on the axis at ``max_radius / 2`` along the concave face, with radius ``max_radius / 2``:
+    it touches the mid-plane, reaches ``max_radius`` up the funnel, and stays within
+    ``max_radius / 2`` of the axis, so every point of its interior is past the mid-plane on the
+    concave side and inside the funnel radius: a ligand anywhere in it is in the funnel by
+    construction. (The one point where it touches the mid-plane is on its surface, not inside it.)
+
+    Rejected: centring at ``max_radius`` with radius ``max_radius``. That ball is tangent to both of
+    the funnel's boundaries — its lowest point sits exactly on the mid-plane, where which face a
+    ligand would descend is undecided, and its equator sits exactly at the rim — so the restraint
+    would be free of charge at the two placements the funnel mode exists to exclude. Half the radius
+    keeps the whole surface strictly inside, with margin on both.
+    """
+    if not max_radius > 0:
+        raise ValueError(f"max_radius must be positive to bound a funnel; got {max_radius}")
+    face = np.asarray(face, dtype=float)
+    norm = np.linalg.norm(face)
+    if norm == 0:
+        raise ValueError("face has zero length, so it names no face of the shell")
+    radius = max_radius / 2.0
+    return np.asarray(centroid, dtype=float) + (face / norm) * radius, radius
+
+
+def trajectory_seeds(protocol: ScoreProtocol, n_trajectories: int) -> tuple[int, ...]:
+    """The per-trajectory Rosetta seeds, derived only from ``protocol.seed``.
+
+    Pure, and the whole of the randomness: the same protocol and count reproduce the trajectories,
+    a different seed genuinely explores different ones, and no two trajectories of one run share a
+    stream.
+    """
+    if n_trajectories < 1:
+        raise ValueError(f"n_trajectories must be at least 1 to dock anything; got {n_trajectories}")
+    return tuple(
+        (protocol.seed * _SEED_STRIDE + k) % _SEED_MODULUS for k in range(n_trajectories)
+    )
+
+
+# --------------------------------------------------------------------------------------------
+# Reading a pose. Needs PyRosetta.
+# --------------------------------------------------------------------------------------------
+
+def _residue_coords(pose, resnum: int) -> np.ndarray:
+    """The heavy-atom coordinates of one pose residue, ``(N, 3)``.
+
+    Heavy atoms only: hydrogens are placed by the packer and are not what a distance between a
+    ligand and a pore is read from.
+    """
+    residue = pose.residue(resnum)
+    return np.array(
+        [[residue.xyz(i).x, residue.xyz(i).y, residue.xyz(i).z]
+         for i in range(1, residue.natoms() + 1) if not residue.atom_is_hydrogen(i)],
+        dtype=float,
+    ).reshape(-1, 3)
+
+
+def _protein_chains(pose, ligand_resnum: int) -> list[str]:
+    """The PDB chain letters of the pose's protein residues, in order, excluding the ligand's.
+
+    Read from the pose rather than taken from the config: the axis is a property of the structure in
+    hand, and a chain list that disagreed with it would measure a different ring than the one docked.
+    """
+    info = pose.pdb_info()
+    if info is None:
+        raise ValueError("the pose carries no PDB numbering, so its chains cannot be identified")
+    ligand_chain = info.chain(ligand_resnum)
+    seen: list[str] = []
+    for i in range(1, pose.total_residue() + 1):
+        chain = info.chain(i)
+        if pose.residue(i).is_protein() and chain != ligand_chain and chain not in seen:
+            seen.append(chain)
+    return seen
+
+
+def _ligand_jump(pose, ligand_resnum: int) -> int:
+    """The fold-tree jump that moves the ligand, and only the ligand.
+
+    Found rather than assumed: perturbing the wrong jump would move part of the protein instead and
+    report an interface energy for a structure nobody asked about. A ligand that no jump moves is a
+    malformed input (the ligand was appended without a new chain, say), and raises.
+    """
+    tree = pose.fold_tree()
+    for jump in range(1, pose.num_jump() + 1):
+        if tree.downstream_jump_residue(jump) == ligand_resnum:
+            return jump
+    raise ValueError(
+        f"no fold-tree jump moves residue {ligand_resnum}: the ligand is not a rigid body of its "
+        f"own, so rigid-body docking would move something else"
+    )
+
+
+def pose_pore_frame(pose, cfg: DockingCfg, ligand_resnum: int):
+    """``(centroid, axis, face)`` for this pose: the ring's centre, its axis, and the concave face.
+
+    The axis comes from the chain centroids of every protein chain (:func:`pore_axis` averages the
+    rows it is given per chain, so handing it every CA gives it exactly those centroids). The face
+    comes from every protein heavy atom through :func:`concave_face`, which reads the surface and
+    never the axis's sign.
+    """
+    info = pose.pdb_info()
+    chains, ca, labels, surface = _protein_chains(pose, ligand_resnum), [], [], []
+    for i in range(1, pose.total_residue() + 1):
+        if not pose.residue(i).is_protein() or info.chain(i) not in chains:
+            continue
+        atom = pose.residue(i).xyz("CA")
+        ca.append([atom.x, atom.y, atom.z])
+        labels.append(info.chain(i))
+        surface.append(_residue_coords(pose, i))
+    centroid, axis = pore_axis(np.array(ca, dtype=float), labels)
+    return centroid, axis, concave_face(np.vstack(surface), centroid, axis)
+
+
+# --------------------------------------------------------------------------------------------
+# Restraints
+# --------------------------------------------------------------------------------------------
+
+def _weighted(weight: float, func):
+    """``func`` scaled by ``weight``, so a restraint's strength travels with the restraint.
+
+    The alternative is to raise the score function's constraint weight, which would leave the
+    strength in an object a scoring path could inherit. Here the sampling score function needs the
+    constraint terms at 1.0 and nothing else, and :func:`interface_dg` zeroes them regardless.
+    """
+    from pyrosetta.rosetta.core.scoring.func import ScalarWeightedFunc  # noqa: PLC0415 - lazy
+
+    return ScalarWeightedFunc(weight, func)
+
+
+def add_pore_constraints(
+    pose,
+    ligand_resnum: int,
+    residues: Sequence[int],
+    distance: float,
+    stdev: float,
+    weight: float,
+) -> None:
+    """Restrain the ligand toward ``residues`` (PDB numbering) in every protein chain of ``pose``.
+
+    One harmonic atom-pair restraint per anchor residue per chain, between the residue's CA and the
+    ligand's neighbour atom, at ``distance`` with width ``stdev``, the whole set scaled by
+    ``weight``. Modifies ``pose`` in place.
+
+    CA and not a sidechain tip, deliberately: the anchors are the scanned positions, so their
+    sidechains differ from variant to variant and some substitutions do not have the atom at all
+    (K37G has no NZ). A restraint anchored on an atom that exists in some variants and not others
+    would silently be a different restraint per variant, and the ddG-style comparison between
+    variants would be meaningless. The ligand's neighbour atom for the same reason: every residue
+    type has one, so no ligand needs its atoms named here.
+
+    These restraints bias the search only. :func:`dock_variant` strips them before scoring and
+    :func:`interface_dg` cannot score them; see the module docstring.
+    """
+    from pyrosetta.rosetta.core.id import AtomID  # noqa: PLC0415 - lazy: licensed
+    from pyrosetta.rosetta.core.scoring.constraints import AtomPairConstraint  # noqa: PLC0415
+    from pyrosetta.rosetta.core.scoring.func import HarmonicFunc  # noqa: PLC0415
+
+    if not residues:
+        raise ValueError("no anchor residues: a pore restraint with no anchor restrains nothing")
+    if not stdev > 0:
+        raise ValueError(f"stdev must be positive for a harmonic restraint; got {stdev}")
+    ligand_atom = AtomID(pose.residue(ligand_resnum).nbr_atom(), ligand_resnum)
+    chains = _protein_chains(pose, ligand_resnum)
+    for residue_num in residues:
+        for resnum in find_equivalent_residues(pose, residue_num, chains):
+            func = _weighted(weight, HarmonicFunc(distance, stdev))
+            pose.add_constraint(
+                AtomPairConstraint(AtomID(pose.residue(resnum).atom_index("CA"), resnum),
+                                   ligand_atom, func)
+            )
+
+
+def add_funnel_constraints(
+    pose,
+    ligand_resnum: int,
+    centroid: np.ndarray,
+    axis: np.ndarray,
+    face: np.ndarray,
+    max_radius: float,
+    stdev: float,
+    weight: float,
+) -> None:
+    """Hold the ligand inside the funnel on the concave ``face``, and nowhere else.
+
+    One flat-bottomed harmonic coordinate restraint on the ligand's neighbour atom, centred on
+    :func:`funnel_ball`: free of charge anywhere inside that ball, harmonic at ``stdev`` outside it,
+    the whole thing scaled by ``weight``. Modifies ``pose`` in place.
+
+    ``face`` must be a real direction: a structure with no measurable concave face gives
+    :func:`concave_face` NaNs, and docking "into the funnel" of a structure that has none is refused
+    here rather than restrained toward an arbitrary side.
+
+    Why a ball and not a half-space plus a radius: Rosetta's restraints measure distances between
+    atoms and points, not a distance to a line, so a region is expressed as a ball around a point.
+    The ball :func:`funnel_ball` picks is inscribed in the funnel, so no placement it permits for
+    free is outside the funnel.
+    """
+    from pyrosetta.rosetta.core.id import AtomID  # noqa: PLC0415 - lazy: licensed
+    from pyrosetta.rosetta.core.scoring.constraints import CoordinateConstraint  # noqa: PLC0415
+    from pyrosetta.rosetta.core.scoring.func import FlatHarmonicFunc  # noqa: PLC0415
+    from pyrosetta.rosetta.numeric import xyzVector_double_t  # noqa: PLC0415
+
+    if not stdev > 0:
+        raise ValueError(f"stdev must be positive for a harmonic restraint; got {stdev}")
+    centre, radius = funnel_ball(centroid, face, max_radius)
+    if not in_funnel(centre, centroid, axis, face, max_radius):
+        raise ValueError(
+            "this structure has no funnel to dock into: the concave face could not be measured "
+            "from it (see geometry.concave_face), so there is no face to hold the ligand on"
+        )
+    func = _weighted(weight, FlatHarmonicFunc(0.0, stdev, radius))
+    pose.add_constraint(
+        CoordinateConstraint(
+            AtomID(pose.residue(ligand_resnum).nbr_atom(), ligand_resnum),
+            AtomID(1, 1),  # the reference atom every coordinate restraint is expressed against
+            xyzVector_double_t(float(centre[0]), float(centre[1]), float(centre[2])),
+            func,
+        )
+    )
+
+
+def strip_constraints(pose) -> None:
+    """Remove every restraint from ``pose``, so what is scored next is the structure alone."""
+    pose.remove_constraints()
+
+
+# --------------------------------------------------------------------------------------------
+# Scoring
+# --------------------------------------------------------------------------------------------
+
+def _without_constraints(sfxn):
+    """``sfxn`` with every constraint term zeroed, as a copy; the caller's score function is untouched.
+
+    Every score type whose name carries "constraint", not a hand-written list of the two this module
+    happens to add: a term added later must not quietly become part of a reported affinity.
+    """
+    from pyrosetta.rosetta.core.scoring import name_from_score_type  # noqa: PLC0415 - lazy
+
+    free = sfxn.clone()
+    for score_type in sfxn.get_nonzero_weighted_scoretypes():
+        if "constraint" in name_from_score_type(score_type):
+            free.set_weight(score_type, 0.0)
+    return free
+
+
+def interface_dg(pose, ligand_resnum: int, sfxn) -> float:
+    """The ligand's interface energy in ``pose``, with no restraint able to contribute to it.
+
+    Scored with ``sfxn``'s constraint terms zeroed (:func:`_without_constraints`), so the number is
+    the same whether or not restraints are attached to the pose. That identity is what makes the
+    reported affinity an affinity: a restraint left in the score function would make every
+    constrained variant look better by roughly the restraint's own energy.
+
+    Reads ``pose``: the interface analysis runs on a copy, so neither the pose's coordinates nor its
+    restraints are changed here. Stripping them would be this function hiding a caller's mistake,
+    and would make the test that pins this identity vacuous.
+    """
+    from pyrosetta.rosetta.protocols.analysis import InterfaceAnalyzerMover  # noqa: PLC0415 - lazy
+
+    scored = pose.clone()
+    analyzer = InterfaceAnalyzerMover(_ligand_jump(scored, ligand_resnum))
+    analyzer.set_scorefunction(_without_constraints(sfxn))
+    analyzer.set_compute_packstat(False)
+    analyzer.set_compute_interface_sc(False)
+    analyzer.set_compute_interface_delta_hbond_unsat(False)
+    analyzer.apply(scored)
+    return float(analyzer.get_interface_dG())
+
+
+# --------------------------------------------------------------------------------------------
+# Sampling
+# --------------------------------------------------------------------------------------------
+
+def _flexible_task(pose, ligand_resnum: int, anchors: Sequence[int], radius: float):
+    """Repack-only task for the pore sidechains and the ligand's neighbourhood; nothing else moves.
+
+    Never design: docking a variant must not change its sequence. The ligand is held rigid, which is
+    what rigid-body docking assumes of it in the first place.
+    """
+    from pyrosetta.rosetta.core.pack.task import TaskFactory  # noqa: PLC0415 - lazy: licensed
+    from pyrosetta.rosetta.core.pack.task.operation import (  # noqa: PLC0415
+        InitializeFromCommandline,
+        OperateOnResidueSubset,
+        PreventRepackingRLT,
+        RestrictToRepackingRLT,
+    )
+    from pyrosetta.rosetta.core.select.residue_selector import (  # noqa: PLC0415
+        NeighborhoodResidueSelector,
+        NotResidueSelector,
+        OrResidueSelector,
+        ResidueIndexSelector,
+    )
+
+    pore = ResidueIndexSelector(",".join(str(r) for r in anchors)) if anchors else None
+    site = NeighborhoodResidueSelector(ResidueIndexSelector(str(ligand_resnum)), radius, False)
+    flexible = OrResidueSelector(pore, site) if pore is not None else site
+    tf = TaskFactory()
+    tf.push_back(InitializeFromCommandline())
+    tf.push_back(OperateOnResidueSubset(RestrictToRepackingRLT(), flexible))
+    tf.push_back(OperateOnResidueSubset(PreventRepackingRLT(), NotResidueSelector(flexible)))
+    return tf
+
+
+def _sample(pose, jump: int, translation: float, cfg: DockingCfg, sfxn, packer) -> None:
+    """Monte Carlo rigid-body search of the ligand, in place, keeping the lowest-scoring pose found.
+
+    ``sfxn`` is the sampling score function, with the constraint terms on: this is where a restraint
+    is allowed to matter. ``translation`` is passed in rather than read from ``cfg`` because the
+    unconstrained mode widens it.
+    """
+    from pyrosetta.rosetta.protocols.moves import MonteCarlo  # noqa: PLC0415 - lazy: licensed
+    from pyrosetta.rosetta.protocols.rigid import RigidBodyPerturbMover  # noqa: PLC0415
+
+    perturb = RigidBodyPerturbMover(jump, cfg.rotation_range, translation)
+    mc = MonteCarlo(pose, sfxn, cfg.mc_kt)
+    for cycle in range(1, _MC_CYCLES + 1):
+        perturb.apply(pose)
+        if cycle % _PACK_INTERVAL == 0:
+            packer.apply(pose)
+        mc.boltzmann(pose)
+    mc.recover_low(pose)
+
+
+def _attach_restraints(pose, ligand_resnum: int, cfg: DockingCfg, mode: DockMode, frame) -> None:
+    """Attach the restraints ``mode`` calls for, and nothing else.
+
+    The one place the three modes differ in what the pose carries: ``pore`` gets the atom-pair
+    restraints toward the anchor residues, ``funnel`` the coordinate restraint into the funnel, and
+    ``unconstrained`` gets nothing whatever — no fall-through to the pore case, which is the failure
+    this is written to make impossible.
+    """
+    centroid, axis, face = frame
+    if mode == "pore":
+        add_pore_constraints(pose, ligand_resnum, cfg.pore_constraint_residues,
+                             cfg.constraint_distance, cfg.constraint_stdev, cfg.constraint_weight)
+    elif mode == "funnel":
+        add_funnel_constraints(pose, ligand_resnum, centroid, axis, face, cfg.funnel_radius,
+                               cfg.constraint_stdev, cfg.constraint_weight)
+
+
+def _measure(pose, ligand_resnum: int, cfg: DockingCfg, frame) -> dict:
+    """The placement fields of :class:`DockResult`, read off one scored pose."""
+    centroid, axis, face = frame
+    ligand = _residue_coords(pose, ligand_resnum)
+    chains = _protein_chains(pose, ligand_resnum)
+    anchors = [r for num in cfg.pore_constraint_residues
+               for r in find_equivalent_residues(pose, num, chains)]
+    pore = np.vstack([_residue_coords(pose, r) for r in anchors]) if anchors else np.empty((0, 3))
+    others = [_residue_coords(pose, i) for i in range(1, pose.total_residue() + 1)
+              if i != ligand_resnum]
+    offset = ligand.mean(axis=0) - centroid
+    return {
+        "min_distance_to_pore": min_pair_distance(ligand, pore),
+        "distance_from_axis": distance_to_axis(ligand.mean(axis=0), centroid, axis),
+        # The side of the ring the ligand sits on, from the structure-derived face. NaN face (no
+        # measurable concave face) is not "on the convex side": it is not on the concave one either.
+        "on_concave_face": bool(np.isfinite(face).all() and float(offset @ face) > 0),
+        "contacts": count_contacts(ligand, others),
+    }
+
+
+def dock_variant(
+    pose,
+    ligand_resnum: int,
+    cfg: DockingCfg,
+    protocol: ScoreProtocol,
+    n_trajectories: int,
+    mode: DockMode = "pore",
+) -> DockResult:
+    """Dock the ligand at residue ``ligand_resnum`` into ``pose``, ``n_trajectories`` times.
+
+    ``mode`` chooses the question (see :data:`DockMode` and design 5.3). The lowest interface energy
+    found is the result; every trajectory's energy is reported in ``trajectories``, so the caller can
+    see how many produced data and how far apart they were.
+
+    ``pose`` is read, never modified: each trajectory works on its own clone of it, which is also
+    what makes the trajectories independent of each other. A trajectory that raises is not caught
+    here — a failed trajectory is a Rosetta failure worth seeing, not a NaN to average over — but a
+    trajectory whose interface energy comes back NaN is carried through as "no data" and leaves the
+    rest of the sampling intact.
+    """
+    import pyrosetta  # noqa: PLC0415 - lazy on purpose: the module must import without a licence
+
+    if mode not in DOCK_MODES:
+        raise ValueError(f"mode must be one of {list(DOCK_MODES)}; got {mode!r}")
+    init_session(protocol)
+    seeds = trajectory_seeds(protocol, n_trajectories)
+    frame = pose_pore_frame(pose, cfg, ligand_resnum)
+    jump = _ligand_jump(pose, ligand_resnum)
+    chains = _protein_chains(pose, ligand_resnum)
+    anchors = [r for num in cfg.pore_constraint_residues
+               for r in find_equivalent_residues(pose, num, chains)]
+    sampling_sfxn = pyrosetta.create_score_function(protocol.score_function)
+    _enable_constraint_terms(sampling_sfxn)
+    packer = _packer(sampling_sfxn, pose, ligand_resnum, anchors, protocol.repack_radius)
+    translation = cfg.translation_range * (
+        _UNCONSTRAINED_TRANSLATION_FACTOR if mode == "unconstrained" else 1.0
+    )
+    placements: list[tuple[float, np.ndarray]] = []
+    kept: dict = {}
+
+    def one_trajectory(seed):
+        pyrosetta.rosetta.basic.random.init_random_generators(seed, "mt19937")
+        trial = pose.clone()
+        _attach_restraints(trial, ligand_resnum, cfg, mode, frame)
+        _sample(trial, jump, translation, cfg, sampling_sfxn, packer)
+        # Before scoring, not after: the restraint biased the search and has no part in the answer.
+        strip_constraints(trial)
+        dg = interface_dg(trial, ligand_resnum, sampling_sfxn)
+        placements.append((dg, _residue_coords(trial, ligand_resnum)))
+        # The middle value is what is kept and compared; the third is the fa_rep slot of the shared
+        # aggregation, which docking does not report, so it is "no data" rather than a stand-in zero.
+        return trial, dg, float("nan")
+
+    score = _run_trials(seeds, one_trajectory, lambda best: kept.update(_measure(best, ligand_resnum, cfg, frame)))
+    no_data = {"min_distance_to_pore": float("nan"), "distance_from_axis": float("nan"),
+               "on_concave_face": False, "contacts": 0}
+    return DockResult(
+        interface_dg=score.total,
+        ligand_rmsd=convergence_rmsd(placements),
+        trajectories=score.trials,
+        **(kept or no_data),
+    )
+
+
+def _enable_constraint_terms(sfxn) -> None:
+    """Turn the constraint terms of the SAMPLING score function on, at weight 1.0.
+
+    ref2015 scores constraints at zero weight, so restraints attached to a pose would otherwise bias
+    nothing and every mode would sample identically. The strength of a restraint is carried by the
+    restraint itself (see :func:`_weighted`), so 1.0 here is "count it", not a tunable knob.
+    """
+    from pyrosetta.rosetta.core.scoring import ScoreType  # noqa: PLC0415 - lazy: licensed
+
+    for score_type in (ScoreType.atom_pair_constraint, ScoreType.coordinate_constraint):
+        sfxn.set_weight(score_type, 1.0)
+
+
+def _packer(sfxn, pose, ligand_resnum: int, anchors: Sequence[int], radius: float):
+    """The repack mover the Monte Carlo loop applies to the flexible sidechains."""
+    from pyrosetta.rosetta.protocols.minimization_packing import PackRotamersMover  # noqa: PLC0415
+
+    packer = PackRotamersMover(sfxn)
+    packer.task_factory(_flexible_task(pose, ligand_resnum, anchors, radius))
+    return packer
