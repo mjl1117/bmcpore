@@ -126,6 +126,20 @@ def test_empty_selection_leaves_the_screen_tier_present_and_empty():
     assert plans["screen"].positions == []
 
 
+def test_the_shipped_pdua_scope_leaves_the_screen_tier_empty_and_nothing_to_promote():
+    # Stage 08's `selected` scope is the pore, so selected == pore and selected_minus_pore is empty.
+    from pathlib import Path
+
+    from bmcpore.config import load_config
+
+    cfg = load_config(Path(__file__).resolve().parents[1] / "configs" / "pdua.yaml")
+    plans = assign_tiers(cfg.docking, pore=cfg.pore_positions, selected=cfg.pore_positions)
+    assert plans["primary"].positions == [37, 38, 39, 40, 41]
+    assert plans["screen"].positions == []                    # kept, and legitimately empty
+    # An empty screen has no variants to compare, so no promotion decision exists to be made.
+    assert should_promote(wt_dg=-5.0, variant_dgs=[], trial_spread=1.0) is False
+
+
 def test_empty_pore_sends_every_selected_position_to_the_screen():
     plans = assign_tiers(_cfg(), pore=[], selected=[55, 79])
     assert plans["primary"].positions == []

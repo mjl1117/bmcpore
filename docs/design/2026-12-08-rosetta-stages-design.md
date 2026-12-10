@@ -12,7 +12,9 @@ transfer-learned MPNN predictor, and epistasis.
 
 The scientific contribution is **stage 09**: saturation mutagenesis combined
 with constrained pore docking, testing whether ligand binding at the central
-BMC-H pore depends on the primary sequence at the pore *and upstream of it*.
+BMC-H pore depends on the primary sequence at the pore *and upstream of it*. (As scoped, the
+scanned and docked set is the five pore residues; the "upstream" half is reachable only by a regime
+that populates the screen tier, §5.2.)
 Everything else exists to make that claim measurable — stage 08 produces the
 relaxed mutant structures stage 09 docks into and the stability term the
 result must be read against, and stage 10 learns a cheap surrogate from
@@ -55,7 +57,7 @@ config defaults:
 
 | Parameter | Value |
 |---|---|
-| `PORE_RESIDUE_RANGE` | (38, 42) — note: *not* the same as `pore_positions: [37, 40]` |
+| `PORE_RESIDUE_RANGE` | (38, 42) — note: *not* the same as `pore_positions: [37, 38, 39, 40, 41]` |
 | `TRANSLATION_RANGE` / `ROTATION_RANGE` | 2.0 Å / 45° |
 | `CONSTRAINT_DISTANCE` / `STDEV` / `WEIGHT` | 5.0 Å / 1.0 / 10.0 |
 | `MC_KT` | 1.0 |
@@ -64,7 +66,7 @@ config defaults:
 | Interface energy | `InterfaceAnalyzerMover` |
 
 The pore *constraint anchor* (residues 38–42) and the pore *scanned
-positions* (37, 40) are different sets and get different config keys.
+positions* (37-41, KIGSG) are different sets and get different config keys.
 Conflating them would silently change the restraint geometry when a new
 regime sets different pore positions.
 
@@ -213,10 +215,14 @@ a no-op, `--dry-run` answering without launching a subprocess.
 
 ### 5.1 Stage 08 has two consumers and therefore two scopes
 
-* `scope: all` — every resolvable position (88 in PduA). Exists to supply
+* `scope: all` — every resolvable position (88 in PduA): a standard reference residue present in
+  every equivalent chain. This is not `scan.resolve_positions("all")`, which is pore ∪ selected. Exists to supply
   stage 10's training labels.
-* `scope: selected` — the positions stage 04 selects (42 in PduA). The
-  stability term for the epistasis and docking analysis.
+* `scope: selected` — the pore positions (`pore_positions`: 37-41, KIGSG, in PduA), and
+  nothing else. This is the stability term for the epistasis and docking analysis. The name is
+  historical: it is **not** the stage-04 quantile selection (42 of 94 at `targets.quantile: 0.55`),
+  which governs stage 04's own table and no longer this scope. An earlier draft of this section
+  scanned those 42; the pore is five residues, and the 42 was a compute budget, not a measurement.
 
 These are different artifacts, not a default to choose between: outputs are
 keyed by scope (`ddg_scan_<scope>.csv`), and `scope` enters the manifest
@@ -225,125 +231,34 @@ params so currency is tracked per scope. Resumability is a hard requirement
 
 ### 5.2 Stage 09, and the compute problem
 
-The hypothesis is about sequence at *and upstream of* the pore, so the
-position set is not restricted to `pore_positions`. The 42 stage-04-selected
-positions are the natural candidate set. That is a large extension of what
-has been run:
+The scanned and docked positions are the five pore residues, 37-41 (KIGSG, verified against the
+committed P0A1C7 reference; PduJ's are 36-40, KIGSG in H9L478). An earlier draft extended
+the position set to the 42 stage-04-selected positions, "at and upstream of" the pore, and
+costed it at 252,000 trajectories. That figure and that scope are withdrawn: 42 came from the
+`targets.quantile` compute budget, not from the biology, and the owner chose the pore alone.
 
 | | positions | variants | ligands | trajectories | total |
 |---|---|---|---|---|---|
-| Existing | 2 | 20 | 3 | 100 | 12,000 |
-| 42-position extension | 42 | 20 | 3 | 100 | **252,000** |
+| Earlier two-position run | 2 | 20 | 3 | 100 | 12,000 |
+| Pore scope (this design) | 5 | 20 | 3 | 100 | **30,000** |
+| Withdrawn 42-position extension | 42 | 20 | 3 | 100 | 252,000 |
 
-21× per regime, and docking needs trajectories more than ddG scoring does,
-so trading them away is the costly direction. Three ways to spend the budget
-are set out in §9; this is the one genuinely open question in the design.
-
-**Readouts.** Per variant and ligand: interface ΔG from
-`InterfaceAnalyzerMover`, scored with the plain score function (recorded
-project decision), plus minimum distance to pore, ligand RMSD across
-trajectories as a convergence measure, pore RMSD, and contact count. Harmonic
-AtomPair pore constraints are applied during docking and removed before
-scoring, so the restraint does not enter the reported energy.
-
-**Selectivity is the actual claim.** A mutant that binds all three ligands
-more tightly has not changed pore selectivity. So the stage emits per-ligand
-ΔG *and* the pairwise contrasts (12PD − propanal, 12PD − propanoate), which
-is what a permeability-change hypothesis predicts.
-
-**Pore geometry.** To test the "upstream" part of the hypothesis the analysis
-needs each position's distance to the pore axis, which is not the
-neighbour-count burial stage 03 already computes. Stage 09 emits it so the
-effect can be tested against distance rather than against a pore/non-pore
-dichotomy.
-
-## 6. Config additions
-
-```yaml
-symmetry:
-  equivalent_chains: [A, B, C, D, E, F]   # mutated simultaneously
-rosetta:
-  score_function: ref2015
-  repack_radius: 10.0
-  n_trials: 20
-  backbone_minimization: true
-  clash_fa_rep_fraction: 0.5
-  seed: 2026
-docking:
-  pore_constraint_residues: [38, 42]   # restraint anchor; NOT pore_positions
-  constraint_distance: 5.0
-  constraint_stdev: 1.0
-  constraint_weight: 10.0
-  translation_range: 2.0
-  rotation_range: 45.0
-  mc_kt: 1.0
-  n_trajectories: 100
-mpnn:
-  repo_path: null      # else $THERMOMPNN_DIR; stage skips if unset
-  weights: null
-```
-
-No config path points inside a Rosetta install; the database is derived from
-`pyrosetta.__file__` at runtime.
-
-## 7. Validation strategy
-
-Per the author's standing rule, tests establish that the biology is right —
-not that outputs match a notebook. Each fails if the behaviour it names is
-deleted.
-
-1. **Null mutation.** A WT→WT variant gives ddG = 0 within trial spread.
-   Mutating a residue to itself cannot change free energy.
-2. **Baseline identity.** The per-position baseline is produced by the same
-   function as the mutant, verified by asserting the call is made with the
-   wild-type amino acid and the identical protocol object — not by comparing
-   two numbers that happen to agree.
-3. **Convergence.** Trial spread at N=20 is smaller than at N=1.
-4. **Clash flag fires.** A buried small residue mutated to tryptophan with
-   one trial and minimisation disabled sets `clash_dominated`; the full
-   protocol sets it less often.
-5. **Symmetry consistency.** At a solvent-exposed position with no
-   inter-chain contact, assembly ddG ≈ N× the per-chain ddG.
-6. **Constraints do not leak into the score.** Interface ΔG for a given pose
-   is identical with and without the constraint set attached, proving the
-   restraint was removed before scoring. This is the docking analogue of the
-   baseline bug: a restraint left in the score function would make every
-   constrained mutant look better.
-7. **Docking convergence.** Ligand RMSD across trajectories decreases with
-   trajectory count; a run with `n_trajectories: 1` reports no convergence
-   measure rather than a fake one.
-8. **Determinism.** Same seed, same result, bit for bit.
-9. **Resumability.** An interrupted scan restarted produces the same table as
-   an uninterrupted run.
-
-Deliberately **not** asserted: any ddG or ΔG rank, any pore/non-pore
-comparison, any correlation with experiment, any agreement with the existing
-CSVs, or that binding varies with distance from the pore. That last one is
-the hypothesis under test — a test asserting it would make the pipeline
-incapable of returning a negative result.
-
-Stages 07, 09 and 10 need PyRosetta, network access, or external weights.
-They use the existing `network` / `slow` markers so the default test run
-stays hermetic, and PyRosetta-dependent paths are tested through seams rather
-than by requiring a licensed install.
-
-## 8. Licensing restatement
-
-PyRosetta is licensed and not redistributable. No Rosetta database file,
-weight set, params file, or tool script is committed. The README states that
-users need their own licence — free for academic and non-commercial use from
-the Rosetta Commons — and links to it. Stage 07 generates params from public
-PubChem records using the user's own Rosetta tooling; stage 10 requires the
-user's own ThermoMPNN checkout and credits it as MIT (Kuhlman-Lab, 2023).
-
-## 9. Stage 09 compute budget — decided: tiered (A)
+The pore scope is 2.5x the earlier run and about an eighth of the withdrawn extension. Stage 08
+costs 5 x 19 = 95 scored variants (plus 5 baselines) at `selected`, against 798 for the withdrawn
+scope; `scope: all` is unchanged at 19 x 88 = 1,672. The three ways to spend a docking budget in
+§9 are kept below because the tier machinery stays configurable.
 
 The repository needs correct, runnable code; the author does not have to run
 the full campaign for the repo to be complete. This sets the pipeline's
 documented defaults, not an obligation to spend trajectories.
 
-**Decision: tiered.** Full depth and all ligands at the pore positions, a
-cheaper screen across the remaining selected positions, with promotion.
+**Decision: tiered, and for PduA and PduJ the screen is empty.** Full depth and all ligands at
+the pore positions, a cheaper screen across any remaining selected positions, with promotion.
+Because stage 08's `selected` scope is the pore alone, `selected_minus_pore` resolves to nothing
+and only the primary tier runs. An empty tier is a legitimate state, not an error: `assign_tiers`
+keeps it, empty; `should_promote` on no variants is False; and no promotion decision is reported
+for a position that was never screened. The screen and `promote` stay in the config for a regime
+that scans more than its pore.
 
 ```yaml
 docking:
@@ -360,8 +275,9 @@ docking:
       enabled: true
 ```
 
-Approximate cost: ~12,000 trajectories primary + ~19,000 screen ≈ 31,000,
-against 252,000 for a uniform full-depth run.
+Approximate cost for the pore scope: 30,000 trajectories primary + 0 screen = 30,000. (With the
+withdrawn 42-position scope it would have been ~12,000 + ~19,000 ≈ 31,000 against 252,000 for a
+uniform full-depth run.)
 
 **Promotion criterion.** A screened position is promoted to full treatment
 when its best variant's interface ΔG differs from wild type by more than the
@@ -373,8 +289,8 @@ cannot be promoted on noise alone. The spread comes from the per-trajectory
 needed, and the criterion is testable — a synthetic position whose variants
 all sit inside the spread must not be promoted.
 
-Rejected alternatives: a uniform 25-trajectory run over all 42 positions
-(weakens convergence at the two positions where the claim is strongest), and
+Rejected alternatives: a uniform 25-trajectory run over a wider position set
+(weakens convergence at the pore positions, where the claim is strongest), and
 a single-ligand full-depth run (defers the selectivity contrast that §5.2
 argues is the actual claim).
 

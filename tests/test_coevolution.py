@@ -383,8 +383,16 @@ def test_s05_records_the_pore_pair_apc_for_the_configured_positions(tmp_path):
 
 def test_s05_pore_pair_outside_the_reference_is_recorded_as_absent_not_zero(tmp_path):
     write_align(tmp_path)
-    s05.run(make_cfg(), StageIO(tmp_path))  # pdua pore positions 37, 40 are beyond this 5-residue toy
+    s05.run(dataclasses.replace(make_cfg(), pore_positions=[37, 40]), StageIO(tmp_path))  # beyond this 5-residue toy
     assert side(tmp_path)["pore_pair"]["apc"] is None
+
+
+def test_s05_records_no_pore_pair_when_the_pore_is_not_exactly_two_positions(tmp_path):
+    # The shipped pdua pore is five residues (37-41), so the K37/S40 pair is no longer recorded for it.
+    # Pinned so the loss is visible; restoring the pair needs a config key of its own.
+    write_align(tmp_path)
+    s05.run(make_cfg(), StageIO(tmp_path))
+    assert side(tmp_path)["pore_pair"] is None
 
 
 def test_s05_contact_output_is_skipped_with_a_recorded_reason(tmp_path):
@@ -564,7 +572,7 @@ CANONICAL = ROOT / "inputs" / "pdua" / "aligned_muscle5.fasta"
 def test_canonical_alignment_pore_pair_apc_is_measured_and_finite(tmp_path):
     (tmp_path / "aligned.fasta").write_bytes(CANONICAL.read_bytes())
     (tmp_path / "align_meta.json").write_text(json.dumps({"aligner": "muscle", "fallback_used": False}))
-    cfg = load_config(CONFIGS / "pdua.yaml")
+    cfg = dataclasses.replace(load_config(CONFIGS / "pdua.yaml"), pore_positions=[37, 40])  # the K37/S40 pair; the shipped pore is five residues
     res = s05.run(cfg, StageIO(tmp_path))
     pp = res.meta["pore_pair"]
     assert (pp["i"], pp["j"]) == (37, 40) and np.isfinite(pp["apc"])

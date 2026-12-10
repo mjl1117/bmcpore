@@ -39,9 +39,9 @@ from .test_structure import SEQ, write_assembly
 N_STRUCTURE = 8        # residues 1..8 are in the structure; 9 and 10 are in the reference only
 N_REFERENCE = 10
 NONSTANDARD = 4        # reference residue 4 is not one of the twenty
-TARGETS = [3, 8]       # stage 04's selection
-PORE = [6]             # pore_positions: not in the selection, and must still be scanned at `selected`
-SELECTED = [3, 6, 8]   # the union
+TARGETS = [2, 5]       # stage 04's selection: deliberately NOT the pore, and must not be scanned at `selected`
+PORE = [3, 6, 8]       # pore_positions: the whole of the `selected` scope
+SELECTED = PORE
 ALL = [1, 2, 3, 5, 6, 7, 8]   # standard in the reference AND present in every chain
 
 
@@ -99,7 +99,7 @@ def build_inputs(out, chains="ABCDEF", n_structure=N_STRUCTURE, targets=TARGETS)
         "ref_standard": [n != NONSTANDARD for n in range(1, N_REFERENCE + 1)],
     })
     cons.to_csv(out / "conservation.csv", index=False)
-    pd.DataFrame({"residue_num": list(targets)}).to_csv(out / "ssm_targets.csv", index=False)
+    pd.DataFrame({"residue_num": list(targets)}).to_csv(out / "ssm_targets.csv", index=False)  # present, and ignored
 
 
 @pytest.fixture
@@ -143,8 +143,9 @@ def manifest(w, name):
 def test_scope_selects_the_position_set_and_names_the_output(world):
     sel = world.run(scope="selected")
     assert sel.outputs[0].name == "ddg_scan_selected.csv"
-    # the stage-04 targets AND the pore position, which stage 04 did not select
+    # the pore positions and only those: stage 04's targets (2 and 5, both resolvable) are not scanned here
     assert sorted(table(world)["residue_num"].unique()) == SELECTED
+    assert not {2, 5} & set(table(world)["residue_num"])
 
     every = world.run(scope="all")
     assert every.outputs[0].name == "ddg_scan_all.csv"
@@ -457,19 +458,29 @@ def test_a_dry_run_writes_nothing_and_loads_nothing(world):
 
 
 def test_a_missing_input_is_named_and_a_dry_run_reports_it_instead_of_raising(world):
-    (world.out / "ssm_targets.csv").unlink()
-    with pytest.raises(FileNotFoundError, match="04_select_targets"):
+    (world.out / "conservation.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="03_conservation"):
         world.run()
     r = world.run(dry_run=True)
-    assert r.meta["would_run"] is False and "04_select_targets" in r.meta["blocked_by"]
-    world.run(scope="all")           # the all scope does not read stage 04's table
+    assert r.meta["would_run"] is False and "03_conservation" in r.meta["blocked_by"]
 
 
-def test_a_selected_position_missing_from_the_structure_is_refused_before_anything_is_written(world):
-    build_inputs(world.out, targets=[3, 9])          # 9 is in the reference but not in the structure
+def test_stage_04s_table_is_not_an_input_of_either_scope(world):
+    (world.out / "ssm_targets.csv").unlink()
+    world.run()
+    world.run(scope="all")
+    assert "ssm_targets.csv" not in "".join(manifest(world, "ddg_scan_selected.csv")["inputs"])
+
+
+def test_a_pore_position_missing_from_the_structure_is_refused_before_anything_is_written(world):
     with pytest.raises(ValueError, match=r"\[9\]"):
-        world.run()
+        world.run(cfg=make_cfg(pore=[3, 9]))      # 9 is in the reference but not in the structure
     assert not list(world.out.glob("ddg_scan*")) and not (world.out / "poses").exists() and not world.scorer.calls
+
+
+def test_an_empty_pore_leaves_the_selected_scope_nothing_to_scan(world):
+    with pytest.raises(ValueError, match="pore_positions is empty"):
+        world.run(cfg=make_cfg(pore=[]))
 
 
 def test_a_structure_that_disagrees_with_the_reference_wild_type_is_refused(world):
@@ -526,7 +537,6 @@ def test_the_real_scorer_scans_one_position_and_caches_real_poses(tmp_path, pose
     out.mkdir()
     pose.dump_pdb(str(out / "prepared.pdb"))
     pd.DataFrame({"residue_num": [40], "ref_aa": ["S"], "ref_standard": [True]}).to_csv(out / "conservation.csv", index=False)
-    pd.DataFrame({"residue_num": [40]}).to_csv(out / "ssm_targets.csv", index=False)
     base = load_config(CONFIGS / "pdua.yaml")
     cfg = dataclasses.replace(
         base, pore_positions=[40], symmetry=SymmetryCfg(equivalent_chains=list(RING_CHAINS)),

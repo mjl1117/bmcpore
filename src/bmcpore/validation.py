@@ -51,7 +51,7 @@ DOCUMENTED, NOT ASSERTED
       (S40T/Q/C/L/A/H/M and S40GSG) and K37 was not among them [BRIEF]. Bobik & Stewart 2021
       (doi:10.1016/j.mib.2021.05.006) declines to call K37 pore-lining, saying only that "residues
       near S40 (K37) also influenced transport and growth on 1,2-propanediol" [BRIEF; quotation not
-      re-checked]. ``pore_positions: [37, 40]`` therefore treats as equivalent two positions whose
+      re-checked]. a ``pore_positions`` holding both (it then listed [37, 40]; it is now 37-41) therefore treats as equivalent two positions whose
       evidence is not equivalent: not because K37 has no mutagenesis, but because the difference is
       in the strength and directness of the evidence (alanine scan with a proposed mechanism, against
       structure-guided pore mutants with flux measurements). Recorded, not changed, because the

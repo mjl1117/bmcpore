@@ -99,7 +99,7 @@ def test_pdua_config_values():
     assert c.protein.uniprot == "P0A1C7"
     assert c.protein.uniref_cluster == "UniRef50_P0A1C7"
     assert c.protein.length == 94
-    assert c.pore_positions == [37, 40]
+    assert c.pore_positions == [37, 38, 39, 40, 41]   # KIGSG in the P0A1C7 reference
     assert c.alignment.allow_pairwise_fallback is False
     assert c.targets.selection == "quantile"
 
@@ -107,7 +107,7 @@ def test_pdua_config_values():
 def test_pduj_config_values():
     c = load_config(CONFIGS / "pduj.yaml")
     assert c.structure.pdb_id == "5D6V"
-    assert c.pore_positions == [36, 39]
+    assert c.pore_positions == [36, 37, 38, 39, 40]   # KIGSG in the H9L478 reference: PduA's 37-41 less one
     assert c.protein.length == 91
 
 
@@ -252,7 +252,7 @@ def test_symmetry_and_docking_blocks_load_from_the_shipped_configs():
     cfg = load_config(CONFIGS / "pdua.yaml")
     assert cfg.symmetry.equivalent_chains == ["A", "B", "C", "D", "E", "F"]
     assert cfg.docking.pore_constraint_residues == [38, 42]
-    assert cfg.pore_positions == [37, 40]          # distinct key, not the anchor
+    assert cfg.pore_positions == [37, 38, 39, 40, 41]          # distinct key from the anchor
     assert cfg.rosetta.n_trials == 20 and cfg.rosetta.seed == 2026
     assert cfg.docking.tiers["primary"].n_trajectories == 100
     assert cfg.docking.tiers["screen"].n_trajectories == 25
@@ -262,7 +262,7 @@ def test_symmetry_and_docking_blocks_load_from_the_shipped_configs():
 def test_pduj_restraint_anchor_is_shifted_with_its_pore_positions():
     cfg = load_config(CONFIGS / "pduj.yaml")
     assert cfg.docking.pore_constraint_residues == [37, 41]
-    assert cfg.pore_positions == [36, 39]
+    assert cfg.pore_positions == [36, 37, 38, 39, 40]
 
 
 def test_a_tier_naming_an_unknown_position_set_is_rejected(tmp_path):
@@ -298,3 +298,17 @@ def test_tier_ligands_must_be_a_string_or_a_list_of_strings(tmp_path):
     bad = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
     with pytest.raises(ConfigError, match="ligands"):
         load_config(_write(tmp_path, bad))
+
+
+@pytest.mark.parametrize("config,accession", [("pdua.yaml", "P0A1C7"), ("pduj.yaml", "H9L478")])
+def test_each_regimes_pore_positions_read_KIGSG_in_its_own_reference(config, accession):
+    """The pore is five residues, K I G S G. PduJ's numbering is PduA's less one; check it, don't assume it."""
+    from bmcpore.fasta import read_fasta
+
+    from .conftest import ROOT
+
+    cfg = load_config(CONFIGS / config)
+    header, seq = next(r for r in read_fasta(ROOT / "inputs" / "pdua" / "homologs.fasta") if accession in r[0].split()[0])
+    assert len(seq) == cfg.protein.length
+    assert "".join(seq[p - 1] for p in cfg.pore_positions) == "KIGSG"
+    assert cfg.pore_positions == list(range(cfg.pore_positions[0], cfg.pore_positions[0] + 5))

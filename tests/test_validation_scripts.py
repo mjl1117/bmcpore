@@ -200,7 +200,7 @@ def test_pore_ratio_by_hand(dedup):
 def analysis(dedup):
     cfg = load_config(CONFIGS / "pdua.yaml")
     recs = read_fasta(CANONICAL)
-    return dedup.analyse(recs, "P0A1C7", list(cfg.pore_positions), thresholds=(0.90,), tie_orders=3)
+    return dedup.analyse(recs, "P0A1C7", [37, 40], thresholds=(0.90,), tie_orders=3)   # the K37/S40 pair the recorded ranks are for, not pore_positions
 
 
 def test_full_set_ratio_and_pore_ranks(analysis):
@@ -307,7 +307,7 @@ def test_report_has_every_section_and_each_method(val):
     tables = {"baseline": mk(), "muscle-align": mk(), "clustalo": mk()}
     text = val.report(tables, {k: 100 for k in tables}, "baseline", cfg, 0.20)
     for needle in ("muscle-align", "clustalo", "baseline", "Threshold sweep", "top-N overlap", "Agreement BETWEEN",
-                   "Pore positions [37, 40]", "ref_aa agrees at 94/94", "admitted"):
+                   "Pore positions [37, 38, 39, 40, 41]", "ref_aa agrees at 94/94", "admitted"):
         assert needle in text, needle
 
 

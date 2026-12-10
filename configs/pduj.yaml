@@ -21,7 +21,7 @@ structure:
   n_chains: 6
   back_mutations:          # 5D6V was crystallised as the K25A mutant; revert to WT
     - { position: 25, from: A, to: K }
-pore_positions: [36, 39]
+pore_positions: [36, 37, 38, 39, 40]   # K36 I37 G38 S39 G40 (KIGSG in the H9L478 reference): PduA's 37-41, shifted down by one
 alignment:
   aligner: null            # null = auto-detect muscle5 / muscle / clustalo
   allow_pairwise_fallback: false
@@ -69,7 +69,7 @@ symmetry:
 docking:
   # Restraint anchor for the pore: the residues the ligand is pulled toward. NOT `pore_positions`
   # (the positions that are scanned): that key picks what to mutate, this one fixes restraint geometry.
-  # PduJ numbering is PduA's shifted down by one (pore_positions [36, 39] vs [37, 40]),
+  # PduJ numbering is PduA's shifted down by one (pore_positions [36..40] vs [37..41]),
   # so PduA's 38-42 becomes 37-41.
   pore_constraint_residues: [37, 41]
   constraint_distance: 5.0   # Angstroms; target ligand-to-anchor distance of the pore restraint
@@ -83,7 +83,9 @@ docking:
       positions: pore
       ligands: all
       n_trajectories: 100
-    screen:                  # the "upstream" extension: the other selected positions, one ligand, a quarter of the depth
+    # The "upstream" extension: selected positions that are not pore. Stage 08's `selected` scope is the pore alone,
+    # so this tier is EMPTY for this regime and only `primary` runs; an empty tier is a legitimate state.
+    screen:
       positions: selected_minus_pore
       ligands: [12PD]
       n_trajectories: 25

@@ -506,7 +506,9 @@ def test_real_alignment_reproduces_the_recorded_pore_ratio(real_run):
     out, cfg, *_ = real_run
     df = table(out)
     assert len(df) == 94 and df["observed"].all()
-    pore = df.index.isin(cfg.pore_positions)
+    # The recorded 2.272 is the K37/S40 pair's, not the five-residue pore's: a literal, so it does not
+    # move when the scan scope (pore_positions) does.
+    pore = df.index.isin([37, 40])
     assert df.loc[~pore, "mutability"].mean() == pytest.approx(0.2271, abs=5e-4)
     assert df.loc[pore, "mutability"].mean() / df.loc[~pore, "mutability"].mean() == pytest.approx(2.272, abs=5e-3)
     assert not df["low_n"].any() and not df["fallback_used"].any()

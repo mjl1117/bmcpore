@@ -7,16 +7,17 @@ substitutions is scored against it, all through :func:`bmcpore.rosetta.variants.
 baseline and a mutant share one code path. Every chain in ``symmetry.equivalent_chains`` is mutated
 together so the assembly stays symmetric.
 
-Scopes (design 5.1). ``selected`` is the stage-04 positions together with ``pore_positions``, so the
-pore residues stage 11 docks are never absent from the table. ``all`` is every *resolvable* position:
+Scopes (design 5.1). ``selected`` is ``pore_positions`` and nothing else (the five pore residues
+37-41 in PduA): the positions the ddG and the docking are about. It is not the stage-04 quantile
+selection, which governs stage 04's own output and no longer this scope; the name is historical.
+``all`` is every *resolvable* position:
 a standard reference residue (``conservation.csv``'s ``ref_standard``) that is present in every
 equivalent chain of ``prepared.pdb``. The two are different artifacts. The scope is in the output's
 name, in the manifest params and in the checkpoint's path, so neither invalidates the other.
 
 Scope names. ``all`` here is every standard reference residue present in every equivalent chain (the
 ~88 for PduA, an ML training set). It is NOT :func:`bmcpore.scan.resolve_positions` ``"all"``, which is
-pore ∪ selected, a docking tier's position set. ``selected`` here is the stage-04 targets plus
-``pore_positions``, i.e. what ``resolve_positions("all", ...)`` returns, by design.
+pore ∪ selected, a docking tier's position set. ``selected`` here is the pore positions alone.
 
 Columns (``COLUMNS``): ``ddg_reu`` is the assembly's ddG, the cost of **six** substitutions (one per
 chain), positive meaning destabilising. ``ddg_per_chain_reu`` is that same number shared out per
@@ -69,8 +70,6 @@ from bmcpore.scan import enumerate_variants, resolve_positions
 from bmcpore.stages.common import StageIO, invalidate
 from bmcpore.stages.s03_conservation import OUTPUT as CONSERVATION
 from bmcpore.stages.s03_conservation import STAGE as CONSERVATION_STAGE
-from bmcpore.stages.s04_select_targets import OUTPUT as TARGETS
-from bmcpore.stages.s04_select_targets import STAGE as TARGETS_STAGE
 from bmcpore.stages.s06_prepare_structure import OUTPUT as PREPARED
 from bmcpore.stages.s06_prepare_structure import STAGE as PREPARED_STAGE
 from bmcpore.structure import chain_residues
@@ -171,12 +170,11 @@ def _row(position: int, ref_aa: str, mut_aa: str, baseline: VariantScore, mutant
 # ── which positions, and what is already known about them ─────────────────────────────────────────
 
 def _inputs(io: StageIO, scope: str) -> list[Path]:
-    paths = [io.out_dir / PREPARED, io.out_dir / CONSERVATION]
-    return paths + ([io.out_dir / TARGETS] if scope == "selected" else [])
+    return [io.out_dir / PREPARED, io.out_dir / CONSERVATION]
 
 
 def _missing(io: StageIO, scope: str) -> list[tuple[Path, str]]:
-    stage = {PREPARED: PREPARED_STAGE, CONSERVATION: CONSERVATION_STAGE, TARGETS: TARGETS_STAGE}
+    stage = {PREPARED: PREPARED_STAGE, CONSERVATION: CONSERVATION_STAGE}
     return [(p, stage[p.name]) for p in _inputs(io, scope) if not p.exists()]
 
 
@@ -219,8 +217,9 @@ def _positions(cfg: RegimeConfig, io: StageIO, scope: str) -> tuple[list[int], d
     reference = {int(n): str(r["ref_aa"]) for n, r in cons.iterrows() if bool(r["ref_standard"])}
 
     if scope == "selected":
-        targets = pd.read_csv(io.out_dir / TARGETS)
-        wanted = resolve_positions("all", cfg.pore_positions, [int(n) for n in targets["residue_num"]])
+        wanted = resolve_positions("pore", cfg.pore_positions, [])
+        if not wanted:
+            raise ValueError(f"{STAGE}: pore_positions is empty, so the selected scope has nothing to scan")
         unresolved = [p for p in wanted if p not in reference or p not in in_structure]
         if unresolved:
             raise ValueError(f"{STAGE}: position(s) {unresolved} are to be scanned but are not a standard reference "

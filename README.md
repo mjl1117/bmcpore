@@ -238,8 +238,9 @@ record) or `[BRIEF]` (unverified — go and read the paper):
 
 S40 has direct structure-guided pore mutagenesis with flux measurements. K37 has alanine-scan
 evidence of reduced function with a permeability mechanism *proposed*, and Bobik & Stewart decline
-to call it pore-lining. `pore_positions: [37, 40]` records the project's hypothesis, which concerns
-both. Nothing here resolves the asymmetry; it is documented and left standing.
+to call it pore-lining. `pore_positions` is now the five pore residues 37-41 (KIGSG), the ddG and docking scope; the
+recorded 2.272 ratio is for the K37/S40 pair, not for the five, and stage 05 records a `pore_pair` only when
+`pore_positions` holds exactly two positions, so it records none for the shipped config. Nothing here resolves the asymmetry; it is documented and left standing.
 
 Eleven published residue identities, the `IGSGL` motif at 38–42, the `H + KL = log2(20)` identity,
 and the PduA/PduJ identity band are asserted in `tests/test_biology.py`. These are validation
@@ -276,7 +277,8 @@ that the numbers are biologically right. If the alignment is ever regenerated, t
   robust (Spearman 0.987 against the full set at the >=90% identity threshold) but the absolute
   ratio moves.
 - **`targets.quantile` is a compute budget, not a measurement.** It fixes how many positions get a
-  saturation scan (42 of 94 at 0.55). No distribution calibrates it.
+  stage-04 target table (42 of 94 at 0.55). No distribution calibrates it. It no longer sets the stage 08
+  `selected` scope, which is the five pore residues.
 - **Stage 05 replicates two defects of the original estimator on purpose**, a published number only reproduces if its
   bugs do too. The module docstring decomposes exactly what
   differs and why, with the corrected values alongside.

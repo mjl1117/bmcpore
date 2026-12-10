@@ -14,7 +14,7 @@ structure:
   pdb_id: 3NGK
   n_chains: 6
   back_mutations: []
-pore_positions: [37, 40]
+pore_positions: [37, 38, 39, 40, 41]   # K37 I38 G39 S40 G41 (KIGSG in the P0A1C7 reference): the pore, and the ddG/docking scan scope
 alignment:
   aligner: null            # null = auto-detect muscle5 / muscle / clustalo
   allow_pairwise_fallback: false
@@ -74,7 +74,10 @@ docking:
       positions: pore
       ligands: all
       n_trajectories: 100
-    screen:                  # the "upstream" extension: the other selected positions, one ligand, a quarter of the depth
+    # The "upstream" extension: the stage-04 selected positions that are not pore, one ligand, a quarter of the depth.
+    # Stage 08's `selected` scope is the pore alone, so for this regime this tier is EMPTY and only `primary` runs
+    # (and `promote` has nothing to decide). An empty tier is a legitimate state; a regime that scans more may refill it.
+    screen:
       positions: selected_minus_pore
       ligands: [12PD]
       n_trajectories: 25
