@@ -281,15 +281,33 @@ The pore-constrained mode asks whether a metabolite fits the constriction. That 
 question, but it is not the only one the structure poses.
 
 Measured on 3NGK with the pipeline's own geometry module: along the concave axial direction the
-protein surface falls from +15.2 Å at the rim to −1.1 Å at the axis, a bowl roughly 16 Å deep,
-against about 6 Å of recession on the convex side. The shell is only 5.8 Å thick on the axis and
-roughly 28 Å at the rim. That bowl is the funnel, and the constriction sits just below the
-mid-plane with the funnel opening above it — so a substrate reaches the pore by descending the
-funnel first. The funnel is hypothesised to steer it there.
+protein surface falls from +15.2 Å at the rim to −1.1 Å at the axis, against about 6 Å of recession
+on the convex side. The shell is only 5.8 Å thick on the axis and roughly 28 Å at the rim. That
+bowl is the funnel, and the constriction sits just below the mid-plane with the funnel opening
+above it — so a substrate reaches the pore by descending the funnel first. The funnel is
+hypothesised to steer it there.
+
+Two numbers for the funnel's size appear below and they measure different things, so they are
+distinguished here once: **+15.2 Å** is the highest *all-atom* surface point in a fixed 15–18 Å
+radial bin, while the **depth** used to size the restraint is the highest *backbone* atom within
+the funnel radius — 13.08 Å on PduA, 14.19 Å on PduJ. Backbone, because a side chain at the funnel
+mouth belongs to a residue the scan mutates, and a funnel whose measured geometry moves with the
+residue under test confounds the comparison the stage exists to make.
+
+**The funnel is not the same size in the two regimes, and it does not open the same way.** Its rim
+is ~16 Å on PduA (3NGK) and ~20 Å on PduJ (5D6V), taken as the radius at which the concave surface
+stops rising; PduJ is therefore wider in proportion to its depth — 25% more radius against 8% more
+depth. And the two open on *opposite* sides of their own axes: PduA's concave face is +axis, PduJ's
+is −axis. That is not a contradiction, because the axis sign is an arbitrary convention fixed
+independently in each structure, and it is the strongest argument for computing the face rather
+than assuming it. Two homologous hexamers, opposite answers, and the quantity a shortcut would
+have read is meaningless in both.
 
 What charges that funnel is K37 — the first residue of the scanned 37–41 span. Its side-chain tip
-sits at 8.9 Å from the axis and +5.0 Å along it, above the constriction and inside the funnel
-mouth. Of the seven lysines in the chain, it is the only one in the funnel throat: K12 and K72
+sits at 8.87 Å from the axis and +5.02 Å along it, above the constriction and inside the funnel
+mouth. PduJ's equivalent, K36, sits markedly further out at 12.08 Å, so the funnel's positive
+charge is placed differently in the two proteins — a real difference between them, and one that
+bears on the steering hypothesis. Of the seven lysines in the chain, it is the only one in the funnel throat: K12 and K72
 point out of the convex face, K26 and K55 sit at the lateral tiling edge, and K86 and K90 line the
 funnel's outer rim. So the pore residue and the funnel residue are the same residue, and the
 existing scan scope already covers it. No extra positions are needed, which is worth saying plainly
@@ -300,7 +318,7 @@ The three modes:
 | Mode | Restraint | Question it answers |
 |---|---|---|
 | `pore` | ligand held near residues 37–41 | does the metabolite fit the constriction? |
-| `funnel` | ligand held on the concave face within the funnel radius | does the funnel bind, and so plausibly steer, the metabolite? |
+| `funnel` | ligand free inside a sphere on the concave face | does the funnel bind, and so plausibly steer, the metabolite? |
 | `unconstrained` | none | where does the metabolite bind if no hypothesis is imposed? |
 
 Two consequences for the implementation. First, "the concave face" is a *directional* claim, and
@@ -310,6 +328,26 @@ radius falls), never from the sign of an eigenvector. Second, the unconstrained 
 silently inherit the pore restraints. That failure would present as a successful global search that
 was in fact pinned to the pore, which is why a test asserts the unconstrained pose carries no
 constraints at all.
+
+**The funnel restraint is a sphere, which is the wrong shape for a funnel, and the repo says so.**
+Rosetta's restraints measure distance to points, not to a line or a surface, so a cone or a disc
+would need a virtual residue on the axis — and that shifts pose numbering, which would break
+residue indexing across the whole pipeline, the 37–41 scan included. A sphere spanning the funnel's
+radial extent necessarily spans twice that vertically, while the funnel is shallower than it is
+wide, so part of the ball is always bulk solvent above the shell. The radii are therefore chosen by
+an explicit criterion — the largest on a 0.5 Å grid whose volume above the structure is at most
+20% — giving 8.0 Å on PduA and 9.0 Å on PduJ, at which **at least 15.1% and 17.6% of the free
+volume is still solvent**. "At least", because the share is measured against the highest backbone
+atom while the surface dips toward the axis. The cost of that choice is radial reach: the outer
+half of each funnel (beyond 8 Å of 16, and 9 Å of 20) lies outside the free region, so the
+restraint biases toward the inner mouth where the pore lysines point and away from the rim.
+
+Two things follow that a reader should not have to discover. Neither regime's funnel lysine is
+inside its own ball — containment was once a requirement and is now only a reported measurement,
+because on PduJ a ball containing K36 while clearing the constriction would need a 21.8 Å radius
+inside a 20 Å funnel. And because a ligand drifting into that solvent scores no interface, stage 09
+reports contact counts for funnel-mode runs, so "the ligand left the protein" stays distinguishable
+from "this variant does not bind".
 
 Selectivity contrasts are computed within a site and never across two. A variant that binds the
 funnel well while failing at the constriction is a real result — the funnel steers what the pore
