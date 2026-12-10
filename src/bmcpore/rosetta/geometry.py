@@ -14,10 +14,11 @@ import numpy as np
 # noise. A hexamer ring has a ratio near 1; an elongated but real one stays well above 0.01.
 _DEGENERATE_RATIO = 1e-2
 # Largest distance of any chain centroid from the fitted plane, as a fraction of the ring's rms in-plane
-# radius. Real hexamers are flat to a few percent (chain centroids within ~1-2 A of the plane at a radius
-# of ~15-20 A); 0.25 admits genuine disorder and still refuses a chain that is clearly out of the ring,
-# which would tilt the axis by whole degrees without any other sign.
-_MAX_OFF_PLANE_FRACTION = 0.25
+# radius. The project's assemblies are generated from one chain by crystallographic symmetry, so their
+# centroids are exact C6 images and the ratio is 0.0; minimisation drift is sub-angstrom. At the real
+# ~22 A radius 0.1 allows ~2.2 A of deviation, costs nothing on any input expected here, and refuses a
+# tilt large enough to corrupt every distance measured from the axis.
+_MAX_OFF_PLANE_FRACTION = 0.1
 # Components within this relative margin of the largest count as tied, and the first index wins.
 _TIE_MARGIN = 1e-9
 
@@ -39,8 +40,15 @@ def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray,
     largest component is the one noise perturbs least, so the sign is stable under coordinate noise, not
     only under row reordering; reading the first component above a tolerance is not (a z-normal axis has
     an x component that noise decides). The rule reads only the axis, so it is the same for a ring
-    centred on the origin. Only an axis with two exactly equal largest components is unstable under
-    noise, which is inherent.
+    centred on the origin.
+
+    Where it is NOT stable: when the two largest-magnitude components are equal and OPPOSITE in sign,
+    to within roughly the coordinate noise (for example an axis along (1, -1, 0); the band is about
+    0.5-1% of the leading components at 0.01-0.05 A noise), the sign can differ between noisy
+    measurements of the same structure. Same-sign ties, such as (1, 1, 0), are stable. This is
+    irreducible for any sign convention: an undirected axis is a point on projective space, which admits
+    no continuous choice of sign, so every rule has some set of axes where a tiny perturbation flips it.
+    This rule puts that set where real axes rarely lie, instead of at x ~ 0 as a first-component rule does.
 
     THE SIGN IS A CONVENTION WITH NO PHYSICAL MEANING. No consumer may read direction from it. Entry
     versus exit (1,2-propanediol in, propanoate out) must be established from the structure, for example
@@ -49,7 +57,7 @@ def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray,
 
     Raises ValueError, rather than returning NaN or a guessed axis, for non-finite coordinates, fewer than
     three distinct chains, collinear or coincident centroids, or centroids that are not planar (a chain
-    more than 25% of the ring's rms radius off the fitted plane): a wrong axis would silently corrupt
+    more than 10% of the ring's rms radius off the fitted plane): a wrong axis would silently corrupt
     every distance measured from it, so no axis is better than an arbitrary one.
     """
     coords = np.asarray(ca_coords, dtype=float)

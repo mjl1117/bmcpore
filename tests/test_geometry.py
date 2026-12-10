@@ -237,13 +237,17 @@ def test_a_chain_far_out_of_plane_is_refused_not_averaged_into_a_tilted_axis():
         pore_axis(ring, CHAINS)
 
 
-def test_a_legitimately_disordered_hexamer_is_accepted_and_still_close_to_z():
-    # Alternating +-2 A out of plane on a radius-10 ring (20%, under the 25% limit) is accepted, and the
-    # axis stays on z because the deviations are symmetric.
+def test_a_slightly_disordered_hexamer_is_accepted_and_a_larger_deviation_refused():
+    # Alternating +-0.95 A on a radius-10 ring is 9.5% (under the 10% limit): accepted, and the axis stays on
+    # z because the deviations are symmetric. +-1.05 A is 10.5%: refused. These bracket the limit from both
+    # sides, so loosening or tightening it fails one of them.
     ring = hexagon_in_xy_plane(10.0)
-    ring[:, 2] = [2, -2, 2, -2, 2, -2]
+    ring[:, 2] = [0.95, -0.95] * 3
     _, axis = pore_axis(ring, CHAINS)
     assert np.allclose(axis, Z, atol=1e-9)
+    ring[:, 2] = [1.05, -1.05] * 3
+    with pytest.raises(ValueError, match="not planar"):
+        pore_axis(ring, CHAINS)
 
 
 def test_an_elongated_but_real_ring_is_accepted_and_a_near_line_is_refused():
@@ -270,3 +274,27 @@ def test_an_exact_tie_goes_to_the_lowest_index_whichever_way_the_eigenvector_poi
     for normal in [(1, 1, 0), (-1, -1, 0), (1, -1, 0)]:
         _, axis = pore_axis(ring_with_normal(normal), CHAINS)
         assert axis[0] > 0, normal
+
+
+def test_an_opposite_sign_tie_keeps_the_right_line_and_may_flip_the_sign():
+    # DOCUMENTED instability: with the two largest components equal and opposite, noise decides the sign.
+    # What must hold regardless is that the LINE is right and that sign-invariant measures do not care.
+    normal = np.array([1.0, -1.0, 0.0]) / math.sqrt(2)
+    point = np.array([3.0, 1.0, 2.0])
+    signs, distances = set(), set()
+    for i in range(200):
+        centroid, axis = pore_axis(ring_with_normal(normal, noise=0.05, seed=i), CHAINS)
+        assert abs(axis @ normal) > 0.99
+        signs.add(float(np.sign(axis[0])))
+        distances.add(round(distance_to_axis(point, np.zeros(3), axis), 1))
+    assert signs == {1.0, -1.0}      # the documented flip actually occurs at this noise
+    assert len(distances) <= 3        # while the distance to the axis does not depend on the sign
+
+
+def test_a_nonfinite_centroid_or_axis_makes_the_diameter_nan():
+    lining = np.array([[3.0, 0, 0], [0, 4.0, 0]])
+    nan, inf = float("nan"), float("inf")
+    for centroid, axis in [
+        ([nan, 0, 0], Z), ([inf, 0, 0], Z), (np.zeros(3), [nan, 0, 1]), (np.zeros(3), [inf, 0, 0]),
+    ]:
+        assert math.isnan(pore_diameter(lining, np.array(centroid, float), np.array(axis, float)))
