@@ -388,9 +388,40 @@ deleted.
    baseline bug: a restraint left in the score function would make every
    constrained mutant look better. The constraint set is the five expanded
    anchor residues, not a pair.
-7. **Docking convergence.** Ligand RMSD across trajectories decreases with
-   trajectory count; a run with `n_trajectories: 1` reports no convergence
-   measure rather than a fake one.
+
+   **The identity must be asserted on a pose whose ligand actually contacts
+   the protein, and the constrained score must be checked non-zero.** The
+   first version of this test used a pose whose ligand touched nothing, where
+   interface ΔG is 0.0 either way: the identity held between two zeros, and
+   deleting the strip-before-scoring step left the test green. On a contacting
+   pose the leak is unmistakable — +881.77 against −297,024,269 — and the sign
+   is worth understanding, because it looks wrong. A harmonic restraint
+   contributes positive energy, but `InterfaceAnalyzerMover` reports complex
+   minus separated and builds the separated state by translating the partners
+   about 1000 Å apart. The restraint energy (+297,075,640, i.e. 1000.11 Å per
+   restraint) therefore lands in the reference state, and the subtraction is
+   what makes the leak negative.
+
+   **Attachment is not action.** Scoring the restraints is one of two ways this
+   can go wrong; the other is restraints that are attached and then ignored.
+   ref2015 weights the constraint terms at zero, so a sampling score function
+   that never enables them leaves every restraint inert and collapses all
+   three modes into the unconstrained one — with no test failing, unless a test
+   asserts both that the weights are non-zero and that an attached restraint
+   changes where the ligand ends up.
+7. **Docking convergence.** More trajectories cannot yield a worse optimum,
+   and a run with `n_trajectories: 1` reports no convergence measure rather
+   than a fake one. Stated as a guarantee rather than as a trend on purpose:
+   the obvious test — that RMSD spread shrinks between 2 and 25 trajectories —
+   is not reliably true. Measured on the test fixture across five seeds and
+   five definitions of spread, it held in only 9 of 25 combinations, because
+   on a structure with no real binding site every trajectory scores within
+   ~1 REU of zero, so "best-scoring" is noise and no placement measure can
+   converge. The guarantee that does hold is deterministic: the seed sequence
+   for N trajectories is a literal prefix of the sequence for M > N, and the
+   kept result is a minimum over usable trials, so a larger run explores a
+   superset and cannot do worse. That is stronger than the trend it replaces,
+   because it holds for every seed rather than on average.
 8. **Determinism.** Same seed, same result, bit for bit.
 9. **Resumability.** An interrupted scan restarted produces the same table as
    an uninterrupted run.
