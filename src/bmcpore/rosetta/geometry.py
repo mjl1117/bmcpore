@@ -4,16 +4,22 @@ Pure: numpy only, nothing here imports PyRosetta, so it is tested on constructed
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
 
-# A component of the axis smaller than this is treated as zero when fixing the sign, so floating-point
-# noise (an exact z axis comes back as [1e-17, -3e-17, 1]) cannot decide which way the axis points.
-_SIGN_TOLERANCE = 1e-6
-# The ring is degenerate when its second-largest spread is below this fraction of its largest: the
-# centroids are then collinear (or coincident) and no unique plane normal exists.
-_DEGENERATE_RATIO = 1e-6
+# The ring is degenerate when its minor in-plane variance is below this fraction of its major one
+# (width under ~10% of length): the centroids are then nearly collinear and the plane normal is set by
+# noise. A hexamer ring has a ratio near 1; an elongated but real one stays well above 0.01.
+_DEGENERATE_RATIO = 1e-2
+# Largest distance of any chain centroid from the fitted plane, as a fraction of the ring's rms in-plane
+# radius. Real hexamers are flat to a few percent (chain centroids within ~1-2 A of the plane at a radius
+# of ~15-20 A); 0.25 admits genuine disorder and still refuses a chain that is clearly out of the ring,
+# which would tilt the axis by whole degrees without any other sign.
+_MAX_OFF_PLANE_FRACTION = 0.25
+# Components within this relative margin of the largest count as tied, and the first index wins.
+_TIE_MARGIN = 1e-9
 
 
 def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -28,19 +34,29 @@ def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray,
     The axis is the eigenvector of the SMALLEST eigenvalue of their covariance, not the largest
     ("principal axis" in the usual greatest-variance sense is an in-plane direction and is wrong here).
 
-    Sign: an eigenvector is only defined up to sign, so the axis is flipped until its first component
-    larger than 1e-6 in x, y, z order is positive. The rule reads only the axis, not the centroid, so it
-    is the same for a ring centred on the origin (where "points away from the centroid" is undefined) and
-    does not depend on row order. Near a coordinate plane the choice can jump, which is inherent to any
-    fixed-frame rule; it is deterministic, which is what repeated calls need.
+    Sign: an eigenvector is only defined up to sign, so the axis is flipped until its component of
+    LARGEST magnitude is positive (ties, within 1e-9 relative, go to the lowest index of x, y, z). The
+    largest component is the one noise perturbs least, so the sign is stable under coordinate noise, not
+    only under row reordering; reading the first component above a tolerance is not (a z-normal axis has
+    an x component that noise decides). The rule reads only the axis, so it is the same for a ring
+    centred on the origin. Only an axis with two exactly equal largest components is unstable under
+    noise, which is inherent.
 
-    Raises ValueError, rather than returning NaN or a guessed axis, for fewer than three distinct chains,
-    collinear centroids, or coincident centroids: a wrong axis would silently corrupt every distance
-    measured from it, so no axis is better than an arbitrary one.
+    THE SIGN IS A CONVENTION WITH NO PHYSICAL MEANING. No consumer may read direction from it. Entry
+    versus exit (1,2-propanediol in, propanoate out) must be established from the structure, for example
+    which face of the shell is cytosolic, never from the sign of this axis. Every current consumer
+    (distance_to_axis, pore_diameter) is sign-invariant.
+
+    Raises ValueError, rather than returning NaN or a guessed axis, for non-finite coordinates, fewer than
+    three distinct chains, collinear or coincident centroids, or centroids that are not planar (a chain
+    more than 25% of the ring's rms radius off the fitted plane): a wrong axis would silently corrupt
+    every distance measured from it, so no axis is better than an arbitrary one.
     """
     coords = np.asarray(ca_coords, dtype=float)
     if coords.ndim != 2 or coords.shape[1] != 3:
         raise ValueError(f"ca_coords must have shape (N, 3), got {coords.shape}")
+    if not np.isfinite(coords).all():
+        raise ValueError("ca_coords contains non-finite values; the pore axis is undefined")
     if len(chains) != len(coords):
         raise ValueError(f"{len(chains)} chain labels for {len(coords)} coordinate rows")
     labels = sorted(set(chains))
@@ -55,11 +71,13 @@ def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray,
     if values[2] <= 0 or values[1] < _DEGENERATE_RATIO * values[2]:
         raise ValueError("chain centroids are collinear or coincident; the pore axis is undefined")
     axis = vectors[:, 0]
-    for component in axis:
-        if abs(component) > _SIGN_TOLERANCE:
-            if component < 0:
-                axis = -axis
-            break
+    rms_radius = math.sqrt((values[1] + values[2]) / len(centroids))
+    if np.abs(centered @ axis).max() > _MAX_OFF_PLANE_FRACTION * rms_radius:
+        raise ValueError("chain centroids are not planar; the pore axis would be unreliable")
+    magnitudes = np.abs(axis)
+    leading = int(np.argmax(magnitudes >= magnitudes.max() * (1 - _TIE_MARGIN)))
+    if axis[leading] < 0:
+        axis = -axis
     return centroid, axis
 
 
@@ -89,9 +107,15 @@ def pore_diameter(lining_coords: np.ndarray, centroid: np.ndarray, axis: np.ndar
     it compares variants with each other but is wider than the space a metabolite actually has.
 
     An empty ``lining_coords`` returns NaN (no data); 0.0 would claim a pore closed to the axis, which
-    is a real measurement a lining atom sitting on the axis can produce.
+    is a real measurement a lining atom sitting on the axis can produce. Any non-finite coordinate also
+    gives NaN, never a diameter computed from the remaining atoms.
     """
     lining = np.asarray(lining_coords, dtype=float).reshape(-1, 3)
     if len(lining) == 0:
+        return float("nan")
+    # A non-finite atom makes the whole diameter NaN rather than being skipped: the diameter is a minimum
+    # over parts of one structure, so the missing atom may be the constriction, and dropping it would
+    # overstate the aperture. (Python's min() would also drop a NaN depending on its position.)
+    if not np.isfinite(lining).all():
         return float("nan")
     return 2.0 * min(distance_to_axis(p, centroid, axis) for p in lining)

@@ -40,14 +40,43 @@ def test_the_axis_is_a_unit_vector():
     assert np.linalg.norm(axis) == pytest.approx(1.0)
 
 
-def test_the_axis_sign_is_the_first_nonnegligible_component_positive():
-    # ORACLE: the stated rule. Normal along +z or -z (both are valid eigenvectors) must come back as +z;
-    # a normal with a negative x tilt must come back with x > 0.
-    _, axis = pore_axis(hexagon_in_xy_plane(10.0), CHAINS)
-    assert axis[2] == pytest.approx(1.0)
-    _, axis = pore_axis(tilted(hexagon_in_xy_plane(10.0), -30), CHAINS)
-    assert axis[0] > 0
-    assert np.allclose(axis, [0.5, 0.0, -math.sqrt(3) / 2], atol=1e-9)
+def ring_with_normal(normal, radius=10.0, noise=0.0, seed=0):
+    # ORACLE: build the hexagon from the stated normal, so the true axis is known by construction.
+    n = np.asarray(normal, float) / np.linalg.norm(normal)
+    u = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
+    angles = np.arange(6) * math.pi / 3
+    ring = radius * (np.outer(np.cos(angles), u) + np.outer(np.sin(angles), v))
+    return ring + np.random.default_rng(seed).normal(0, noise, ring.shape)
+
+
+def test_the_axis_sign_makes_the_largest_component_positive():
+    # ORACLE: the stated rule. Normals led by z, by x, by y, and a negative-led one: each must come back
+    # with its largest-magnitude component positive.
+    for normal, expected in [
+        ((0, 0, -1), (0, 0, 1)),
+        ((-0.5, 0, math.sqrt(3) / 2), (-0.5, 0, math.sqrt(3) / 2)),
+        ((0.9, 0.1, 0.1), (0.9, 0.1, 0.1)),
+        ((-0.1, -0.9, 0.2), (0.1, 0.9, -0.2)),   # y-led, written with its sign wrong
+        ((0.2, 0.9, 0.1), (0.2, 0.9, 0.1)),
+    ]:
+        want = np.array(expected) / np.linalg.norm(expected)
+        _, axis = pore_axis(ring_with_normal(normal), CHAINS)
+        assert np.allclose(axis, want, atol=1e-9), normal
+
+
+def test_the_axis_sign_is_stable_under_coordinate_noise():
+    # Row permutation only reorders identical input; noise is what a real structure does. 0.05 A noise on a
+    # radius-10 ring, 400 trials per axis, including near-diagonal axes with two comparable components.
+    for normal in [(0, 0, 1), (0.6, 0, 0.8), (0.1, 0.7, 0.72), (0.5, 0.5, 0.71), (0, 1, 0)]:
+        n = np.array(normal, float) / np.linalg.norm(normal)
+        lead = int(np.argmax(np.abs(n)))
+        signs = {
+            float(np.sign(pore_axis(ring_with_normal(normal, noise=0.05, seed=i), CHAINS)[1][lead]))
+            for i in range(400)
+        }
+        assert signs == {1.0}, normal
 
 
 def test_noise_in_a_zero_component_cannot_flip_the_axis():
@@ -186,3 +215,58 @@ def test_a_lining_atom_on_the_axis_closes_the_pore_to_a_real_zero():
     lining = np.array([[0.0, 0.0, 2.0], [4.0, 0.0, 0.0]])
     d = pore_diameter(lining, np.zeros(3), Z)
     assert d == 0.0 and not math.isnan(d)
+
+
+def test_a_nonfinite_lining_atom_makes_the_diameter_nan_in_any_position():
+    # Filtering would overstate the aperture: the missing atom may be the constriction.
+    for lining in ([[np.nan, 0, 0], [3, 0, 0]], [[3, 0, 0], [np.nan, 0, 0]], [[3, 0, 0], [np.inf, 0, 0]]):
+        assert math.isnan(pore_diameter(np.array(lining, float), np.zeros(3), Z))
+
+
+def test_nonfinite_ca_coordinates_are_refused_with_value_error():
+    ring = hexagon_in_xy_plane(10.0)
+    ring[2, 1] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        pore_axis(ring, CHAINS)
+
+
+def test_a_chain_far_out_of_plane_is_refused_not_averaged_into_a_tilted_axis():
+    ring = hexagon_in_xy_plane(10.0)
+    ring[0, 2] = 30.0
+    with pytest.raises(ValueError, match="not planar"):
+        pore_axis(ring, CHAINS)
+
+
+def test_a_legitimately_disordered_hexamer_is_accepted_and_still_close_to_z():
+    # Alternating +-2 A out of plane on a radius-10 ring (20%, under the 25% limit) is accepted, and the
+    # axis stays on z because the deviations are symmetric.
+    ring = hexagon_in_xy_plane(10.0)
+    ring[:, 2] = [2, -2, 2, -2, 2, -2]
+    _, axis = pore_axis(ring, CHAINS)
+    assert np.allclose(axis, Z, atol=1e-9)
+
+
+def test_an_elongated_but_real_ring_is_accepted_and_a_near_line_is_refused():
+    # Boundary of the collinearity check: width 30% of length is a real (squashed) ring, 5% is a line.
+    def ellipse(width):
+        a = np.arange(6) * math.pi / 3
+        return np.column_stack([10 * np.cos(a), 10 * width * np.sin(a), np.zeros(6)])
+    _, axis = pore_axis(ellipse(0.3), CHAINS)
+    assert np.allclose(np.abs(axis), Z, atol=1e-9)
+    with pytest.raises(ValueError, match="collinear"):
+        pore_axis(ellipse(0.05), CHAINS)
+
+
+def test_components_that_differ_by_one_percent_are_not_treated_as_tied():
+    # ORACLE: normal (-0.705, 0.71, 0.1): y is the largest, so y must be positive and x stays negative. A tie
+    # margin wide enough to swallow a 0.7% difference would pick x and flip the whole axis.
+    _, axis = pore_axis(ring_with_normal((-0.705, 0.71, 0.1)), CHAINS)
+    want = np.array([-0.705, 0.71, 0.1]) / np.linalg.norm([-0.705, 0.71, 0.1])
+    assert np.allclose(axis, want, atol=1e-9)
+
+
+def test_an_exact_tie_goes_to_the_lowest_index_whichever_way_the_eigenvector_points():
+    # ORACLE: normal (1,1,0) (and its negation) ties x and y; the rule makes x, the lower index, positive.
+    for normal in [(1, 1, 0), (-1, -1, 0), (1, -1, 0)]:
+        _, axis = pore_axis(ring_with_normal(normal), CHAINS)
+        assert axis[0] > 0, normal
