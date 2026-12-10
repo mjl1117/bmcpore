@@ -7,6 +7,30 @@ This is the stage the project's claim rests on. Stage 06 prepares the assembly, 
 ligands, 08 scans ddG and caches a relaxed pose per variant; here each of those poses gets a ligand
 docked into it and the three metabolites are compared against each other.
 
+What a row looks like, measured
+-------------------------------
+Wild-type 3NGK prepared by stage 06, 12PD from stage 07, all three modes, **2 trajectories each at
+50 MC cycles** (author's run). A spot check to show the path runs end to end on a real hexamer, not a
+production result — a production row is 100 trajectories and these numbers would move:
+
+===============  ==============  ========  ==============  =================
+``site``         ``interface_dg``  contacts  r from axis   ``on_concave_face``
+===============  ==============  ========  ==============  =================
+``pore``             -4.2939          6        1.166 Å          False
+``funnel``            0.0             2        6.261 Å          True
+``unconstrained``     0.0             0       17.462 Å          False
+===============  ==============  ========  ==============  =================
+
+Three things to read off it. Pore mode **binds** on the real structure, which is worth saying because
+the only ``rosetta``-marked docking run in the test suite is on a synthetic cone fixture where the
+ligand drifts off the protein -- that is the fixture having no real binding site, not the protocol.
+The unconstrained row is the first state below: no restraint, the ligand 17 Å out, nothing touched.
+And the funnel row is the **third** state, contacts without an interface, which is why that state is
+documented below at all.
+
+The prepared assembly's own pore aperture, over the 37-41 lining of all six chains, is 9.0143 Å
+(same run); it is the first row of ``docking_geometry.csv``.
+
 Where the plan comes from
 -------------------------
 ``selected`` is read off **stage 08's table for the configured scope**, not off stage 04. Stage 04
@@ -82,13 +106,51 @@ PduJ is bulk solvent above the shell** (floors, not the figures themselves; see
 :func:`bmcpore.rosetta.docking.funnel_ball`). A ligand that drifts up there touches no protein,
 scores no interface, and reads exactly like a genuine non-binder. So, in this table:
 
-* ``site == "funnel"``, ``contacts == 0``, ``interface_dg == 0.0`` — **the ligand left the protein.**
-  It is in the solvent part of the restraint ball. This is a failure of the restraint's geometry, not
-  a measurement of the variant, and must not be read as "this variant does not bind".
-* ``site == "funnel"``, ``contacts > 0``, ``interface_dg`` near 0.0 — the ligand is on the protein
-  and the interface is genuinely weak. That is a result about the variant.
+* ``contacts == 0``, ``interface_dg == 0.0`` — **the ligand left the protein.** In the funnel mode it
+  is in the solvent part of the restraint ball. This is a property of the restraint's geometry, not a
+  measurement of the variant, and must not be read as "this variant does not bind".
+* ``contacts > 0``, ``interface_dg`` non-zero — the ligand is on the protein and the energy is a
+  result about the variant, however weak.
+* ``contacts > 0``, ``interface_dg`` **exactly 0.0** — **the two measures disagree, and the energy is
+  a sentinel rather than a measurement.** See below; the stage counts these rows and warns.
 * ``contacts`` **empty** (NaN) — no trajectory produced a number, so there is no pose to describe.
   Not ``0``.
+
+The third state: contacts without an interface
+----------------------------------------------
+``contacts`` and ``interface_dg`` answer to different criteria, and on a real hexamer they disagree.
+``count_contacts`` is a geometric test — any heavy-atom pair within
+``bmcpore.rosetta.docking._CONTACT_DISTANCE`` (4.5 Å). ``interface_dg`` comes from
+``InterfaceAnalyzerMover``, which returns **0.0 when it finds no interface at all**. So a pose can
+have two residues inside the contact cutoff and no interface energy, and a reader taking the table at
+face value sees "binds, very weakly" where the analyzer in fact found nothing to score.
+
+Measured, not hypothetical: on wild-type 3NGK with 12PD, funnel mode returned ``contacts = 2`` with
+``interface_dg`` exactly 0.0, the ligand 6.26 Å off the axis and on the concave face (author's run; a
+2-trajectory spot check at 50 MC cycles, not a production result).
+
+**It is already distinguishable from the two columns, and that is the reading rule:** ``contacts > 0``
+together with ``interface_dg`` exactly 0.0 is the signature. A genuinely measured interface energy of
+0.0 REU alongside real contacts does not occur in floating point — the term sum would have to cancel
+to the last bit — so the exact zero is the mover's sentinel.
+
+**The stage flags such rows and does not alter them.** ``StageResult.meta`` carries
+``n_contacts_without_interface`` and the stage logs a warning naming the count.
+
+* Why flag rather than refuse: it is an expected outcome of a grazing placement and of the mover's own
+  interface definition, and the funnel mode — whose restraint ball is partly solvent by construction —
+  would be unrunnable if it were fatal. The row is a real observation about where the ligand ended up.
+* Why flag rather than stay silent: the 0.0 is a sentinel, so a reader averaging ΔG across variants, or
+  reading a selectivity contrast built from one, would be folding "no interface found" into real
+  energies as though it were the strongest possible non-binding. A contrast in
+  ``docking_selectivity.csv`` that involves such a row inherits the disagreement, and nothing here
+  rewrites it: the arithmetic takes the column at face value, as the column's own documentation says.
+* Why this stage does not turn the sentinel into NaN, which is what the project's NaN rule would
+  otherwise demand: it cannot tell the two apart without re-deciding
+  :func:`bmcpore.rosetta.docking.interface_dg`'s contract from the outside, and a blanket rewrite
+  would also erase a genuine measured 0.0 if one ever occurred. The fix belongs in ``interface_dg``,
+  which would have to return NaN when the mover reports no interface and 0.0 only when it scored one.
+  That is a change to a module with its own tested contract and is **recommended, not taken here**.
 
 NaN, 0.0, and the two fields that cannot hold a NaN
 ---------------------------------------------------
@@ -124,6 +186,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -142,6 +205,8 @@ from bmcpore.stages.common import StageIO, invalidate
 from bmcpore.stages.s06_prepare_structure import OUTPUT as PREPARED
 from bmcpore.stages.s06_prepare_structure import STAGE as PREPARED_STAGE
 
+logger = logging.getLogger(__name__)
+
 STAGE = "09_dock_ligands"
 OUTPUT = "docking.csv"
 SELECTIVITY_OUTPUT = "docking_selectivity.csv"
@@ -157,6 +222,9 @@ PRIMARY_TIER = "primary"
 #: unambiguous.
 WILDTYPE_POSITION = 0
 WILDTYPE_MUT = ""
+#: The wild-type row's ``ref_aa`` in ``docking_geometry.csv``. Empty, like ``mut_aa``: the assembly's
+#: aperture belongs to no position, so there is no reference residue to name.
+WILDTYPE_REF = ""
 
 COLUMNS = [
     "residue_num", "ref_aa", "mut_aa", "ligand", "site", "tier", "promoted", "interface_dg",
@@ -167,7 +235,11 @@ SELECTIVITY_COLUMNS = [
     "residue_num", "ref_aa", "mut_aa", "site", "tier", "promoted", "d_12pd_minus_pra",
     "d_12pd_minus_prp",
 ]
-#: ``docking_geometry.csv``: the pore's own aperture per variant, keyed on (residue_num, mut_aa).
+#: ``docking_geometry.csv``: the pore's own aperture, keyed on (residue_num, mut_aa) — one row per
+#: docked variant, plus the **wild-type reference** at ``residue_num`` 0, first. The reference is
+#: unconditional: a table of variant apertures without the number they are read against cannot say
+#: which substitutions open the pore and which close it, which is the whole question it informs. It
+#: costs one pose load and one measurement (seconds, measured).
 #: Its own table rather than a column on ``docking.csv``, because the aperture is a property of the
 #: variant's protein and not of the ligand or the site: as a column it would be one number repeated
 #: across the nine rows a variant has, and a repeated number is a number that can disagree with
@@ -593,6 +665,54 @@ def _write_table(path: Path, rows: list[dict], columns: list[str]) -> None:
 
 # ── promotion ─────────────────────────────────────────────────────────────────────────────────────
 
+def contacts_without_interface(rows: list[dict]) -> list[dict]:
+    """The rows whose two measures disagree: real contacts and an interface energy of exactly 0.0.
+
+    ``count_contacts`` is a 4.5 Å geometric test; ``interface_dg`` comes from
+    ``InterfaceAnalyzerMover``, which returns 0.0 when it finds no interface. An exact 0.0 beside a
+    positive contact count is therefore the mover's sentinel and not a measurement — a term sum does
+    not cancel to the last bit. Reported, never rewritten; see the module docstring for why.
+    """
+    out = []
+    for row in rows:
+        contacts = row["contacts"]
+        if contacts == "" or int(contacts) <= 0:
+            continue
+        if row["interface_dg"] != "" and _float(row["interface_dg"]) == 0.0:
+            out.append(row)
+    return out
+
+
+def check_apertures(rows: list[dict]) -> None:
+    """Refuse a geometry table in which **nothing** could be measured. Pure.
+
+    A single NaN aperture is "no data" for one variant and is a legitimate row. *Every* aperture being
+    NaN is not one variant's missing measurement: it is the lining never having been found, which is a
+    structural fault in the run rather than a result, and a sidecar of empty fields is
+    formally-correct-but-useless output of exactly the kind this project's NaN rule is meant to stop.
+    It is the NaN rule applied at the wrong altitude.
+
+    The realistic cause is a config whose ``docking.pore_constraint_residues`` name residues the pose
+    does not contain, so :func:`bmcpore.rosetta.variants.find_equivalent_residues` resolves no lining
+    and :func:`bmcpore.rosetta.geometry.pore_diameter` is handed an empty array. Any other cause that
+    leaves the whole lining unresolvable lands here too.
+
+    **It is NOT a guard against losing the chains across stage 08's cached-pose round trip.** That was
+    the suspicion this check was first proposed for, and it was measured and ruled out: a 3NGK
+    assembly prepared by stage 06, repacked and written to ``poses/`` exactly as stage 08 writes it,
+    reloaded with the same chains ``['A','B','C','D','E','F']`` and gave the same aperture,
+    9.0143 Å, as the direct load (author's run). The round trip is safe; this guard is about other
+    causes.
+    """
+    if rows and all(row["pore_diameter"] == "" for row in rows):
+        raise RuntimeError(
+            f"{STAGE}: not one of the {len(rows)} rows of {GEOMETRY_OUTPUT} has a measurable pore "
+            f"aperture. One NaN is a variant with no data; all of them means the pore lining was "
+            f"never resolved, which is a fault in the run and not a result. Check that "
+            f"docking.pore_constraint_range names residues present in every chain of {PREPARED}."
+        )
+
+
 def promotion_key(position: int, site: str) -> str:
     """The key a promotion decision is reported under: ``"55@pore"``.
 
@@ -822,20 +942,45 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
 
     every_row = list(cp.rows())
     table = [r for r in every_row if int(r["residue_num"]) != WILDTYPE_POSITION]
+
+    # The wild-type reference aperture, unconditionally: the number every variant's aperture is read
+    # against. When a screen forced the wild type to be docked it is already measured and cached;
+    # otherwise it costs one pose load. The ligand it is loaded with is arbitrary and cannot matter,
+    # because the aperture is measured over the pore lining's own protein atoms.
+    wt_variant = (WILDTYPE_POSITION, WILDTYPE_MUT)
+    if wt_variant not in diameters:
+        wt_pose, wt_resnum = load_pose(io.out_dir / PREPARED, _params_path(io, every_ligand[0]),
+                                       protocol, cfg)
+        diameters[wt_variant] = measure_geometry(wt_pose, wt_resnum, cfg)
+    wt_diameter = diameters[wt_variant]
+    geometry = geometry_rows([
+        {"residue_num": WILDTYPE_POSITION, "ref_aa": WILDTYPE_REF, "mut_aa": WILDTYPE_MUT,
+         "pore_diameter": _cell(wt_diameter)},
+        *table,
+    ])
+    check_apertures(geometry)
+    disagreeing = contacts_without_interface(table)
+    if disagreeing:
+        logger.warning(
+            "%s: %d of %d rows report contacts with an interface energy of exactly 0.0. "
+            "InterfaceAnalyzerMover returns 0.0 when it finds no interface, so those energies are a "
+            "sentinel and not a measurement; do not average them with real ones. "
+            "First: %s%s%s %s at %s.",
+            STAGE, len(disagreeing), len(table), disagreeing[0]["ref_aa"],
+            disagreeing[0]["residue_num"], disagreeing[0]["mut_aa"], disagreeing[0]["ligand"],
+            disagreeing[0]["site"])
+
     _write_table(out, table, COLUMNS)
     _write_table(sel_out, selectivity_rows(table), SELECTIVITY_COLUMNS)
-    _write_table(geom_out, geometry_rows(table), GEOMETRY_COLUMNS)
+    _write_table(geom_out, geometry, GEOMETRY_COLUMNS)
     write_manifest(out, inputs, params, {}, outputs=[out, sel_out, geom_out])
     _discard(io)
-    # The wild type's own aperture, when a screen tier forced it to be docked: the reference the
-    # variants' apertures are read against. Absent, rather than NaN, when nothing needed it.
-    wt_diameter = next((_float(r["pore_diameter"]) for r in every_row
-                        if int(r["residue_num"]) == WILDTYPE_POSITION), None)
     return StageResult(STAGE, [out, sel_out, geom_out], skipped=False,
                        meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
                              "n_rows": len(table), "n_promoted_rows": len(promoted_jobs),
                              "promotion": promotion, "selected": selected,
-                             **({} if wt_diameter is None or math.isnan(wt_diameter)
+                             "n_contacts_without_interface": len(disagreeing),
+                             **({} if math.isnan(wt_diameter)
                                 else {"wild_type_pore_diameter": wt_diameter}),
                              "dry_run": False, "would_run": True, "rerun_reason": reason, **absent})
 

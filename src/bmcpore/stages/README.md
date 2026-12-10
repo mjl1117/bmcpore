@@ -29,6 +29,36 @@ The funnel restraint is a ball, and a ball is the wrong shape for a funnel: at l
 | `site` | `contacts` | `interface_dg` | What it means |
 |---|---|---|---|
 | `funnel` | `0` | `0.0` | **The ligand left the protein** — it is in the solvent part of the restraint ball. A property of the restraint's geometry, not a measurement of the variant, and not evidence that the variant does not bind |
-| `funnel` | `> 0` | near `0.0` | The ligand is on the protein and the interface is genuinely weak. A result about the variant |
+| any | `> 0` | non-zero | The ligand is on the protein and the energy is a result about the variant, however weak |
+| any | `> 0` | **exactly `0.0`** | **The two measures disagree, and the energy is a sentinel.** `contacts` is a 4.5 Å geometric test; `interface_dg` comes from `InterfaceAnalyzerMover`, which returns `0.0` when it finds *no* interface. Measured on wild-type 3NGK with 12PD in funnel mode: 2 contacts, `interface_dg` exactly 0.0. The stage counts these rows (`meta["n_contacts_without_interface"]`) and logs a warning; it does not rewrite them, because telling a sentinel from a genuine measured zero belongs in `interface_dg`, not here. Do not average such a value with real energies, and treat any selectivity contrast built from one as inheriting the disagreement |
 | any | empty | empty | No trajectory produced a number, so there is no pose to describe. Not `0`, and not `False` for `on_concave_face` |
+
+A measured example, so the table is not only a description. Wild-type 3NGK prepared by stage 06, 12PD
+from stage 07, all three modes at **2 trajectories and 50 MC cycles** — a spot check, not a
+production row (author's run):
+
+| `site` | `interface_dg` | `contacts` | r from axis | `on_concave_face` |
+|---|---|---|---|---|
+| `pore` | −4.2939 | 6 | 1.166 Å | `False` |
+| `funnel` | 0.0 | 2 | 6.261 Å | `True` |
+| `unconstrained` | 0.0 | 0 | 17.462 Å | `False` |
+
+Pore mode binds on the real hexamer. Worth stating because the only `rosetta`-marked docking run in
+the test suite is on a synthetic cone fixture where the ligand drifts off the protein — that is the
+fixture having no binding site, not the protocol.
+
+### `docking_geometry.csv`
+
+One row per docked variant, keyed on `(residue_num, mut_aa)`, **plus the wild-type reference aperture
+first**, at `residue_num` 0 with an empty `ref_aa` and `mut_aa`. The reference is unconditional: a
+table of variant apertures with nothing to read them against cannot say which substitutions open the
+pore and which close it. Prepared 3NGK's own aperture over the 37–41 lining of all six chains is
+9.0143 Å (author's run).
+
+A single empty `pore_diameter` is one variant with no data and is a legitimate row. **Every** aperture
+being empty is refused: that is the pore lining never having been resolved — realistically a
+`docking.pore_constraint_range` naming residues the pose does not contain — which is a fault in the
+run rather than a result. It is explicitly *not* a guard against chains being lost across stage 08's
+cached-pose round trip; that was measured and ruled out (same six chains, same 9.0143 Å aperture
+after a repack-and-`dump_pdb` round trip).
 

@@ -81,6 +81,7 @@ class FakeDock:
         self.n_failed = 0            # leading trajectories that produced no number
         self.all_failed = set()      # (position, mut_aa, ligand) with no usable trajectory at all
         self.zero = set()            # (position, mut_aa, ligand) whose energy is a measured 0.0
+        self.sentinel = set()        # (position, mut_aa, ligand) with real contacts and dg 0.0
         self.die_after = None
 
     def __call__(self, pose, ligand_resnum, docking_cfg, protocol, n_trajectories, mode):
@@ -96,6 +97,10 @@ class FakeDock:
                               (math.nan,) * n_trajectories)
         if (position, mut, ligand) in self.zero:
             return DockResult(0.0, 0.0, 0.0, True, 0.0, 0, (0.0,) * n_trajectories)
+        if (position, mut, ligand) in self.sentinel:
+            # What InterfaceAnalyzerMover does when it finds no interface, beside a geometric contact
+            # count that did find one: an exact 0.0 energy with a positive contact count.
+            return DockResult(0.0, 3.2, 2.0, True, 0.4, 6, (0.0,) * n_trajectories)
         effect = self.effect.get(position, 0.01 * position)
         dg = -10.0 - 0.1 * LIGANDS.index(ligand) - effect
         step = self.step.get((position, mut), 0.1)
@@ -500,9 +505,11 @@ def test_the_aperture_is_one_row_per_variant_and_not_a_repeated_column(world):
     geom = geometry(world)
     assert list(geom.columns) == s09.GEOMETRY_COLUMNS
     assert "pore_diameter" not in s09.COLUMNS          # not a column on the main table
-    # Independently counted: one row per DOCKABLE variant, however many ligands or sites it has.
-    assert len(geom) == len(DOCKABLE)
-    assert list(zip(geom["residue_num"], geom["mut_aa"])) == [(p, m) for p, _, m in DOCKABLE]
+    # Independently counted: the wild-type reference first, then one row per DOCKABLE variant,
+    # however many ligands or sites each has.
+    assert len(geom) == 1 + len(DOCKABLE)
+    assert list(zip(geom["residue_num"], geom["mut_aa"].fillna(""))) == [
+        (s09.WILDTYPE_POSITION, s09.WILDTYPE_MUT), *((p, m) for p, _, m in DOCKABLE)]
     assert not geom.duplicated(subset=["residue_num", "mut_aa"]).any()
 
 
@@ -565,11 +572,109 @@ def test_two_reference_residues_under_one_variant_are_refused_as_well():
         s09.geometry_rows([row("S"), row("T")])
 
 
-def test_the_wild_types_own_aperture_is_reported_when_a_screen_forced_it_to_be_docked(world):
-    """The reference the variants' apertures are read against; absent when nothing needed it."""
+def test_the_wild_type_reference_aperture_is_in_the_table_whether_or_not_promotion_ran(world):
+    """A table of variant apertures cannot say which substitutions open the pore without it.
+
+    Present in both cases, and reached by two different routes: with promotion on, the wild type was
+    docked anyway and the measurement is already cached; with promotion off, nothing needed it and the
+    stage loads the prepared assembly to measure it.
+    """
     assert world.run().meta["wild_type_pore_diameter"] == pytest.approx(6.0)
-    assert s09.WILDTYPE_POSITION not in set(geometry(world)["residue_num"])
-    assert "wild_type_pore_diameter" not in world.run(cfg=make_cfg(promote=False), force=True).meta
+    reference = geometry(world).iloc[0]
+    assert reference["residue_num"] == s09.WILDTYPE_POSITION
+    assert reference["pore_diameter"] == pytest.approx(6.0)
+    assert pd.isna(reference["mut_aa"]) and pd.isna(reference["ref_aa"])
+    # promotion on: the wild type was docked, so no extra pose load was needed for the measurement
+    assert [c[0] for c in world.geometry.calls].count("prepared") == 1
+
+    world.geometry.calls.clear()
+    world.dock.calls.clear()
+    off = world.run(cfg=make_cfg(promote=False), force=True)
+    assert off.meta["wild_type_pore_diameter"] == pytest.approx(6.0)
+    assert geometry(world).iloc[0]["pore_diameter"] == pytest.approx(6.0)
+    # promotion off: nothing docked the wild type, so the stage measured it on its own
+    assert not any(c["label"] == "prepared" for c in world.dock.calls)
+    assert [c[0] for c in world.geometry.calls].count("prepared") == 1
+
+
+def test_nothing_measurable_at_all_is_a_fault_rather_than_a_table_of_empty_fields(world):
+    """One NaN aperture is a variant with no data; every aperture NaN is the lining never resolved.
+
+    Formally the all-empty table satisfies the NaN rule, which is exactly why it has to be refused
+    here: it is the rule applied at the wrong altitude, and the output would be correct and useless.
+    The realistic cause is a config naming pore residues the pose does not contain.
+    """
+    world.geometry.value.update({0: math.nan, 3: math.nan, 6: math.nan, SCREEN: math.nan})
+    with pytest.raises(RuntimeError, match="not one of the .* rows"):
+        world.run()
+    assert not (world.out / s09.GEOMETRY_OUTPUT).exists()
+
+    # One measurable aperture is enough: the others are legitimately "no data". `force` because the
+    # failed run left a checkpoint holding the NaN measurements, and a resume does not re-measure.
+    world.geometry.value[3] = 6.03
+    world.run(force=True)
+    geom = geometry(world)
+    assert geom["pore_diameter"].notna().sum() == 1
+    assert geom["pore_diameter"].isna().sum() == len(geom) - 1
+
+
+def test_the_guard_is_pure_and_lets_a_single_measurement_through():
+    rows = [{"pore_diameter": ""}, {"pore_diameter": "6.03"}]
+    s09.check_apertures(rows)                      # one measurement is a table, not a fault
+    s09.check_apertures([])                        # nothing docked is not a fault either
+    with pytest.raises(RuntimeError, match="never resolved"):
+        s09.check_apertures([{"pore_diameter": ""}, {"pore_diameter": ""}])
+    with pytest.raises(RuntimeError, match="never resolved"):
+        s09.check_apertures([{"pore_diameter": ""}])
+    # a measured 0.0 is a measurement: a pore closed to the axis, not a missing one
+    s09.check_apertures([{"pore_diameter": "0.0"}])
+
+
+# --------------------------------------------------------------------------------------------
+# Contacts without an interface: the two measures disagreeing
+# --------------------------------------------------------------------------------------------
+
+def test_contacts_with_an_interface_energy_of_exactly_zero_are_counted_and_warned_about(world, caplog):
+    """`InterfaceAnalyzerMover` returns 0.0 when it finds no interface, so that 0.0 is a sentinel.
+
+    Measured on wild-type 3NGK: funnel mode gave contacts = 2 with `interface_dg` exactly 0.0
+    (author's run, 2 trajectories). The fake reproduces the shape: a row with real contacts whose
+    energy is an exact zero.
+    """
+    world.dock.zero = {(6, "W", "PRP")}        # contacts 0 and dg 0.0 -- the ligand left
+    world.dock.sentinel = {(6, "A", "PRA")}    # contacts 6 and dg 0.0 -- the measures disagree
+    with caplog.at_level("WARNING"):
+        result = world.run()
+    assert result.meta["n_contacts_without_interface"] == 1
+    assert "sentinel" in caplog.text and "G6A" in caplog.text.replace(" ", "")
+
+    # Distinguishable from the table alone, which is the documented reading rule.
+    df = table(world)
+    disagreeing = df.query("contacts > 0 and interface_dg == 0.0")
+    assert list(zip(disagreeing["residue_num"], disagreeing["mut_aa"], disagreeing["ligand"])) == [
+        (6, "A", "PRA")]
+    # and the row the ligand left is NOT counted: zero contacts is the first state, not the third
+    assert not df.query("contacts == 0 and interface_dg == 0.0").empty
+
+
+def test_a_clean_run_reports_no_disagreement_and_logs_nothing(world, caplog):
+    with caplog.at_level("WARNING"):
+        result = world.run()
+    assert result.meta["n_contacts_without_interface"] == 0
+    assert "sentinel" not in caplog.text
+
+
+def test_the_three_states_are_told_apart_by_the_pair_of_columns():
+    """Pure. An empty `contacts` is no pose at all and is never a disagreement."""
+    def row(contacts, dg):
+        return {"residue_num": 3, "ref_aa": "S", "mut_aa": "A", "ligand": "12PD", "site": "funnel",
+                "contacts": contacts, "interface_dg": dg}
+
+    left = row("0", "0.0")                 # the ligand left the protein
+    weak = row("6", "-0.0001")             # on the protein, genuinely weak
+    sentinel = row("2", "0.0")             # the two measures disagree
+    nothing = row("", "")                  # no trajectory produced a number
+    assert s09.contacts_without_interface([left, weak, sentinel, nothing]) == [sentinel]
 
 
 def test_editing_the_aperture_table_reruns_the_stage(world):
@@ -614,7 +719,7 @@ def test_one_position_can_be_docked_at_two_sites_each_with_its_own_depth(world):
     assert {c["n_trajectories"] for c in world.dock.calls if c["mode"] == "pore"} == {
         PRIMARY_DEPTH, SCREEN_DEPTH}
     # and the aperture is still one row per variant, not one per site
-    assert len(geometry(world)) == len(DOCKABLE)
+    assert len(geometry(world)) == 1 + len(DOCKABLE)
 
 
 def test_a_contrast_is_computed_inside_each_site_when_both_were_run(world):
@@ -650,6 +755,8 @@ def test_a_baseline_is_stored_under_the_tier_it_baselines(world):
     assert s09.WILDTYPE_POSITION not in {int(r["residue_num"])
                                          for r in raw(world, "docking.checkpoint.csv")
                                          if r["tier"] == "primary"}
+    # and it is not a row of docking.csv, which is per variant
+    assert not (world.out / s09.OUTPUT).exists()
 
 
 def test_two_tiers_at_one_site_over_one_position_are_still_refused(world):
@@ -953,9 +1060,15 @@ def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, tou
     # Contacts are REPORTED, which is the point of the column, not asserted to be positive.
     # Measured on this fixture: the ligand starts 2.2 A off the pore and the kept trajectory of two
     # has drifted off the protein, so the count is a real 0 and the interface energy a real 0.0 --
-    # exactly the state carried-forward note 5 is about, and the reason a zero interface alone cannot
-    # be read as "this variant does not bind". Pinning it at 0 would be pinning two trajectories of a
-    # stochastic search, so only that it is a reported integer and not "no data" is asserted.
+    # the first of the three states the module documents, and the reason a zero interface alone
+    # cannot be read as "this variant does not bind". Pinning it at 0 would be pinning two
+    # trajectories of a stochastic search, so only that it is a reported integer and not "no data"
+    # is asserted.
+    #
+    # THAT IS THE FIXTURE, NOT THE PROTOCOL. This cone has no real binding site. On wild-type 3NGK
+    # with 12PD, pore mode binds: -4.2939 REU with 6 contacts, 1.166 A off the axis (author's run,
+    # 2 trajectories at 50 MC cycles). A later reader should not take the drift here as how pore
+    # mode behaves.
     assert df["contacts"].notna().all() and (df["contacts"] >= 0).all()
     assert df["contacts"].dtype.kind in "iu"
     assert df["min_distance_to_pore"].notna().all() and (df["min_distance_to_pore"] >= 0).all()
@@ -963,8 +1076,12 @@ def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, tou
     assert sel["d_12pd_minus_pra"].isna().all()      # PRA was not docked at this tier
     # The real pore_diameter measurement, run for free on the fixture: its six helices converge to
     # about 6.7 A from the axis, so a centre-to-centre aperture over the 37-41 lining is positive and
-    # finite. The value is the fixture's geometry and not PduA's, so only that it was measured --
-    # one row per variant, no NaN, no 0.0 -- is asserted.
+    # finite. The value is the fixture's geometry and not PduA's (which is 9.0143 A on prepared
+    # 3NGK), so only that it was measured -- one row per variant plus the reference, no NaN, no 0.0
+    # -- is asserted. The three rows share one value because `load_pose` here hands every call the
+    # same pose, the reference included; in production each reads its own cached pose.
     geom = pd.read_csv(out / s09.GEOMETRY_OUTPUT)
-    assert len(geom) == 2 and list(geom["mut_aa"]) == ["A", "W"]
+    # The wild-type reference first, then the two variants.
+    assert len(geom) == 3 and list(geom["mut_aa"].fillna("")) == ["", "A", "W"]
+    assert geom.iloc[0]["residue_num"] == s09.WILDTYPE_POSITION
     assert geom["pore_diameter"].notna().all() and (geom["pore_diameter"] > 0).all()
