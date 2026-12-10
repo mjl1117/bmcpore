@@ -16,6 +16,7 @@ import dataclasses
 import importlib
 import json
 import math
+import pathlib
 import re
 import sys
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ import pytest
 
 from bmcpore.config import SymmetryCfg, load_config
 from bmcpore.rosetta.docking import DockResult
+from bmcpore.scan import assign_tiers
 from bmcpore.stages import STAGES, StageIO, manifest_path_for
 from bmcpore.stages import s08_ddg_scan as s08
 from bmcpore.stages import s09_dock_ligands as s09
@@ -230,6 +232,7 @@ def test_selected_is_derived_from_the_stage_08_table_and_not_from_stage_04(world
     assert not any(_position_of(c["label"]) == 77 for c in world.dock.calls)
     # and the screen tier is exactly the ddG positions that are not the pore
     assert result.meta["tiers"]["screen"]["n_positions"] == 1
+    assert result.meta["tiers"]["screen"]["role"] == "screen"
     assert set(table(world).query("tier == 'screen'")["residue_num"]) == {SCREEN}
 
 
@@ -302,8 +305,8 @@ def test_a_ligand_a_tier_names_must_be_a_configured_ligand(world):
 def test_a_screened_position_inside_its_own_spread_is_not_promoted(world):
     """The fixture's default effect at 55 is 0.55 against a measured screen spread of 2.4."""
     result = world.run()
-    assert result.meta["promotion"][str(SCREEN)]["trial_spread"] == pytest.approx(0.1 * (SCREEN_DEPTH - 1))
-    assert result.meta["promotion"][str(SCREEN)]["promoted"] is False
+    assert result.meta["promotion"][s09.promotion_key(SCREEN, "pore")]["trial_spread"] == pytest.approx(0.1 * (SCREEN_DEPTH - 1))
+    assert result.meta["promotion"][s09.promotion_key(SCREEN, "pore")]["promoted"] is False
     assert not table(world)["promoted"].any()
     assert table(world).query("residue_num == @SCREEN")["n_trajectories"].max() == SCREEN_DEPTH
 
@@ -311,7 +314,7 @@ def test_a_screened_position_inside_its_own_spread_is_not_promoted(world):
 def test_a_promoted_position_is_redocked_at_primary_depth_with_all_ligands(world):
     world.dock.effect[SCREEN] = 50.0          # 50 against the same measured spread of 2.4
     result = world.run()
-    assert result.meta["promotion"][str(SCREEN)]["promoted"] is True
+    assert result.meta["promotion"][s09.promotion_key(SCREEN, "pore")]["promoted"] is True
     df = table(world)
     promoted = df[df["promoted"].astype(bool)]
     assert set(promoted["residue_num"]) == {SCREEN}
@@ -333,14 +336,14 @@ def test_promotion_is_refused_on_a_degenerate_spread_and_the_override_names_what
     """
     world.dock.effect[SCREEN] = 50.0
     world.dock.identical = True
-    refused = world.run().meta["promotion"][str(SCREEN)]
+    refused = world.run().meta["promotion"][s09.promotion_key(SCREEN, "pore")]
     assert refused["trial_spread"] == 0.0 and refused["spread_is_degenerate"] is True
     assert refused["would_promote"] is True and refused["refused_for_degenerate_spread"] is True
     assert refused["promoted"] is False
     assert not table(world)["promoted"].any()
 
     allowed = world.run(force=True, allow_promotion_on_degenerate_spread=True)
-    decision = allowed.meta["promotion"][str(SCREEN)]
+    decision = allowed.meta["promotion"][s09.promotion_key(SCREEN, "pore")]
     assert decision["refused_for_degenerate_spread"] is False and decision["promoted"] is True
     assert set(table(world)[table(world)["promoted"].astype(bool)]["ligand"]) == set(LIGANDS)
 
@@ -362,8 +365,9 @@ def test_the_wild_type_baseline_is_docked_at_the_screens_depth_and_is_not_a_row(
     wt = [c for c in world.dock.calls if c["label"] == "prepared"]
     assert [c["n_trajectories"] for c in wt] == [SCREEN_DEPTH]
     assert [c["ligand"] for c in wt] == ["12PD"]
-    assert s09.WILDTYPE_TIER not in set(table(world)["tier"])
     assert s09.WILDTYPE_POSITION not in set(table(world)["residue_num"])
+    assert "" not in set(table(world)["mut_aa"].astype(str))
+    assert world.run().skipped is True        # and the baseline is not re-docked on a fresh run
 
 
 def test_a_screen_with_one_trajectory_has_no_spread_and_so_cannot_promote(world):
@@ -373,7 +377,7 @@ def test_a_screen_with_one_trajectory_has_no_spread_and_so_cannot_promote(world)
     tiers["screen"] = dataclasses.replace(tiers["screen"], n_trajectories=1)
     cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers))
     world.dock.effect[SCREEN] = 50.0
-    decision = world.run(cfg=cfg).meta["promotion"][str(SCREEN)]
+    decision = world.run(cfg=cfg).meta["promotion"][s09.promotion_key(SCREEN, "pore")]
     assert decision["trial_spread"] is None            # NaN: no data, not a measured 0.0
     assert decision["promoted"] is False and decision["refused_for_degenerate_spread"] is False
 
@@ -388,7 +392,7 @@ def test_a_positions_noise_floor_is_its_worst_converging_variant_not_its_best(wo
     """
     world.dock.effect[SCREEN] = 1.0
     world.dock.step[(SCREEN, "E")] = 0.01
-    decision = world.run().meta["promotion"][str(SCREEN)]
+    decision = world.run().meta["promotion"][s09.promotion_key(SCREEN, "pore")]
     assert decision["trial_spread"] == pytest.approx(2.4)
     assert decision["promoted"] is False
     assert not table(world)["promoted"].any()
@@ -546,6 +550,21 @@ def test_a_variant_whose_rows_disagree_about_the_aperture_is_refused():
         s09.geometry_rows([row("12PD", "6.03"), row("PRA", "7.00")])
 
 
+def test_two_reference_residues_under_one_variant_are_refused_as_well():
+    """`ref_aa` is carried, not keyed on, so a disagreement has to be caught rather than split.
+
+    The table is keyed on (residue_num, mut_aa) -- the pair `run`'s measurement cache uses. Keying on
+    `ref_aa` too would answer a structure that disagreed with itself by emitting two rows for one
+    variant, which is the inconsistency a single table exists to make impossible.
+    """
+    def row(ref):
+        return {"residue_num": 3, "ref_aa": ref, "mut_aa": "A", "ligand": "12PD",
+                "pore_diameter": "6.03"}
+
+    with pytest.raises(RuntimeError, match="reference residues"):
+        s09.geometry_rows([row("S"), row("T")])
+
+
 def test_the_wild_types_own_aperture_is_reported_when_a_screen_forced_it_to_be_docked(world):
     """The reference the variants' apertures are read against; absent when nothing needed it."""
     assert world.run().meta["wild_type_pore_diameter"] == pytest.approx(6.0)
@@ -564,8 +583,13 @@ def test_editing_the_aperture_table_reruns_the_stage(world):
 # Two sites in one campaign
 # --------------------------------------------------------------------------------------------
 
-def _two_site_cfg():
-    """The pore positions docked twice, at two sites, each tier with its own trajectory budget."""
+def _two_site_cfg(promote=True):
+    """The pore positions docked twice, at two sites, each tier with its own trajectory budget.
+
+    ``promote`` is ON by default. An earlier version of this fixture turned it off, which exercised
+    the two-site structure while disabling the machinery that walks it -- so it ran green over a
+    checkpoint key that collided on the second site's wild-type baseline.
+    """
     base = make_cfg()
     tiers = {
         "primary": dataclasses.replace(base.docking.tiers["primary"], site="pore"),
@@ -574,7 +598,7 @@ def _two_site_cfg():
         "screen": base.docking.tiers["screen"],
     }
     return dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers,
-                                                                 promote=False))
+                                                                 promote=promote))
 
 
 def test_one_position_can_be_docked_at_two_sites_each_with_its_own_depth(world):
@@ -606,6 +630,81 @@ def test_a_tier_without_a_site_takes_docking_mode(world):
     assert s09.tier_sites(_two_site_cfg(), "blind") == ["unconstrained"]
     assert s09.tier_sites(_two_site_cfg(), "screen") == ["pore"]   # no site of its own; mode is pore
 
+
+def test_a_baseline_is_stored_under_the_tier_it_baselines(world):
+    """Which is what puts trajectory DEPTH in its key, since a tier maps to exactly one depth.
+
+    Read off the checkpoint, after a kill, because a successful run discards it. A 25-trajectory
+    variant may only be read against a 25-trajectory wild type, so a key that could not tell two
+    baselines apart would serve one screen the other's reference energy.
+    """
+    world.dock.effect[SCREEN] = 50.0
+    world.dock.die_after = 12            # past the screen rows and its baseline, before the redock
+    with pytest.raises(RuntimeError):
+        world.run()
+    wt = [r for r in raw(world, "docking.checkpoint.csv")
+          if int(r["residue_num"]) == s09.WILDTYPE_POSITION]
+    assert len(wt) == 1
+    assert (wt[0]["tier"], wt[0]["site"], wt[0]["mut_aa"]) == ("screen", "pore", s09.WILDTYPE_MUT)
+    assert int(wt[0]["n_trajectories"]) == SCREEN_DEPTH
+    assert s09.WILDTYPE_POSITION not in {int(r["residue_num"])
+                                         for r in raw(world, "docking.checkpoint.csv")
+                                         if r["tier"] == "primary"}
+
+
+def test_two_tiers_at_one_site_over_one_position_are_still_refused(world):
+    """The per-site ownership key widened what is legal; a genuine double-claim is not."""
+    base = make_cfg()
+    tiers = {"primary": base.docking.tiers["primary"],
+             "twin": dataclasses.replace(base.docking.tiers["primary"], ligands=["12PD"],
+                                         n_trajectories=5)}
+    cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers))
+    with pytest.raises(ValueError, match="is in both tier"):
+        world.run(cfg=cfg)
+    assert not world.dock.calls
+
+
+def test_a_parallel_site_tier_is_docked_reported_and_never_promoted_out_of(world):
+    """Design 5.3's unconstrained search over the pore residues, with promotion ON.
+
+    This is the configuration design 9 now ships in its own YAML block, and it is the one the old
+    "every non-primary tier is a screen" rule got wrong: it would have docked the wild type at the
+    blind tier's depth, read a blind variant against it, and redocked the winner into the
+    pore-restrained primary tier -- a contrast across two sites, which 5.3 forbids.
+    """
+    base = make_cfg()
+    tiers = {
+        "primary": base.docking.tiers["primary"],
+        "screen": base.docking.tiers["screen"],
+        "wide": dataclasses.replace(base.docking.tiers["primary"], site="unconstrained",
+                                    ligands=["12PD"], n_trajectories=500),
+    }
+    cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers))
+    world.dock.effect[SCREEN] = 50.0          # the pore screen WOULD promote, and must still do so
+    result = world.run(cfg=cfg)
+
+    roles = {name: meta["role"] for name, meta in result.meta["tiers"].items()}
+    assert roles == {"primary": "primary", "screen": "screen", "wide": "parallel"}
+    assert s09.screen_tiers(assign_tiers(cfg.docking, cfg.pore_positions, result.meta["selected"])) \
+        == ["screen"]
+    assert s09.parallel_tiers(assign_tiers(cfg.docking, cfg.pore_positions,
+                                           result.meta["selected"])) == ["wide"]
+
+    # The parallel tier was really docked, at its own site and its own depth.
+    blind = [c for c in world.dock.calls if c["mode"] == "unconstrained"]
+    assert blind and {c["n_trajectories"] for c in blind} == {500}
+    assert set(table(world).query("site == 'unconstrained'")["residue_num"]) == {3, 6}
+
+    # No baseline was docked for it, and none of its positions produced a promotion decision.
+    assert {c["n_trajectories"] for c in world.dock.calls if c["label"] == "prepared"} == {SCREEN_DEPTH}
+    assert not any(c["mode"] == "unconstrained" for c in world.dock.calls if c["label"] == "prepared")
+    assert set(result.meta["promotion"]) == {s09.promotion_key(SCREEN, "pore")}
+    assert result.meta["tiers"]["wide"]["n_baseline_trajectories"] == 0
+
+    # The same-site screen still promoted, into the primary tier at the primary site.
+    promoted = table(world)[table(world)["promoted"].astype(bool)]
+    assert set(promoted["site"]) == {"pore"} and set(promoted["ligand"]) == set(LIGANDS)
+    assert (promoted["n_trajectories"] == PRIMARY_DEPTH).all()
 
 # --------------------------------------------------------------------------------------------
 # Resumability and currency
@@ -647,6 +746,49 @@ def test_a_resumed_run_does_not_re_measure_an_aperture_it_already_recorded(world
     assert "S3A" not in [c[0] for c in world.geometry.calls]
     geom = geometry(world).set_index(["residue_num", "mut_aa"])
     assert geom.loc[(3, "A"), "pore_diameter"] == pytest.approx(6.03)   # the pre-kill measurement
+
+
+def test_a_promoting_two_site_campaign_resumes_without_crossing_a_baseline(world):
+    """The resume path the site-less checkpoint key broke, and the worst of the three failures.
+
+    With the site out of the key, the blind tier's wild-type baseline and the pore screen's were one
+    row. A fresh run crashed on the duplicate, which is survivable; a RESUMED run did not -- it found
+    the key already done, docked no wild type at all, and reported a finished campaign in which the
+    25-trajectory pore baseline was the reference energy for the 400-trajectory unconstrained screen.
+
+    The kill lands early, so the resumed run reads most of the plan back off the checkpoint. The
+    assertion is on the baselines: one per screen tier, each at its own site and its own depth, and
+    both present however the work was split across the two runs.
+    """
+    cfg = _two_site_cfg()
+    # The blind tier owns the pore positions at its own site, so it is parallel, not a screen; the
+    # pore screen at 55 is the one promotion may lift out of.
+    world.dock.effect[SCREEN] = 50.0
+    world.dock.die_after = 3
+    with pytest.raises(RuntimeError):
+        world.run(cfg=cfg)
+    first = [(c["label"], c["ligand"], c["mode"], c["n_trajectories"]) for c in world.dock.calls]
+    world.dock.die_after = None
+    world.dock.calls.clear()
+    result = world.run(cfg=cfg)
+    everything = first + [(c["label"], c["ligand"], c["mode"], c["n_trajectories"])
+                          for c in world.dock.calls]
+
+    baselines = [c for c in everything if c[0] == "prepared"]
+    # Exactly one baseline, for the one screen tier, at the pore site and the screen's depth. The
+    # parallel blind tier gets none, which is where the unbudgeted second-site dock went.
+    assert baselines == [("prepared", "12PD", "pore", SCREEN_DEPTH)]
+    assert set(result.meta["promotion"]) == {s09.promotion_key(SCREEN, "pore")}
+    assert result.meta["tiers"]["blind"]["role"] == "parallel"
+    assert result.meta["tiers"]["blind"]["n_baseline_trajectories"] == 0
+
+    # And the resumed run produced a complete, uncrossed table: both sites present, the promotion
+    # landed at the primary site, and no row was docked twice.
+    df = table(world)
+    assert set(df["site"]) == {"pore", "unconstrained"}
+    assert not df.duplicated(subset=["residue_num", "mut_aa", "ligand", "site", "tier"]).any()
+    promoted = df[df["promoted"].astype(bool)]
+    assert set(promoted["site"]) == {"pore"} and set(promoted["ligand"]) == set(LIGANDS)
 
 
 def test_a_re_relaxed_pose_discards_the_checkpoint_rather_than_mixing_two_structures(world):
@@ -697,10 +839,34 @@ def test_a_dry_run_writes_nothing_and_says_what_it_would_do(world):
     assert world.run(dry_run=True).skipped is True
 
 
-def test_a_dry_run_before_stage_08_reports_the_block_instead_of_exiting(world):
-    (world.out / "prepared.pdb").unlink()
+@pytest.mark.parametrize("gone,named", [
+    (s08.output_for("selected"), "08_ddg_scan"),
+    ("prepared.pdb", "06_prepare_structure"),
+    ("ligands/PRP.params", "07_ligand_params"),
+])
+def test_a_dry_run_on_a_tree_where_an_upstream_stage_has_not_run_reports_the_block(world, gone, named):
+    """A dry run answers "could this start, and what would it cost?" -- it never raises.
+
+    Design 10 makes dry-run costing a requirement rather than a nicety here, because this stage
+    dominates the runtime and the question is normally asked before stage 08 has been paid for. Stage
+    08 keeps the same contract. Every upstream artifact is parametrised, because the earlier version
+    of this test deleted `prepared.pdb` only, which is not what its own name claimed and left the
+    stage-08 case -- the one that mattered -- raising `FileNotFoundError` out of a dry run.
+    """
+    (world.out / gone).unlink()
     result = world.run(dry_run=True)
-    assert result.meta["would_run"] is False and "prepared.pdb" in result.meta["blocked_by"]
+    assert result.meta["dry_run"] is True and result.meta["would_run"] is False
+    assert result.outputs == []
+    assert pathlib.Path(gone).name in result.meta["blocked_by"]
+    assert named in result.meta["blocked_by"]
+    assert not world.dock.calls and not (world.out / s09.OUTPUT).exists()
+
+
+def test_a_real_run_on_that_same_tree_raises_rather_than_reporting(world):
+    """The other half of the contract: a dry run reports, a real run refuses."""
+    (world.out / s08.output_for("selected")).unlink()
+    with pytest.raises(FileNotFoundError, match="ddg_scan_selected.csv is missing"):
+        world.run()
 
 
 def test_missing_ligand_params_is_a_refusal_naming_stage_07(world):

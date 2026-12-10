@@ -27,31 +27,38 @@ exists always describes work that was done.
 Tiers, depth and sites
 ----------------------
 ``assign_tiers`` turns ``docking.tiers`` into one work order per tier, which is where the compute
-budget lives (design 9). The ``primary`` tier is the full-depth one and is the target of a
-promotion; every other tier is a screen. Under the shipped configs ``screen`` is
-``selected_minus_pore``, and because stage 08's ``selected`` scope is the pore alone that resolves
-to **nothing**. An empty tier is a legitimate, expected state, not an error, and the scope is not
-widened to fill it.
+budget lives (design 9). Under the shipped configs ``screen`` is ``selected_minus_pore``, and
+because stage 08's ``selected`` scope is the pore alone that resolves to **nothing**. An empty tier
+is a legitimate, expected state, not an error, and the scope is not widened to fill it.
 
-``site`` is the question a row asked: ``pore``, ``funnel`` or ``unconstrained``. The sites a tier
-docks at come from :func:`tier_sites`, which today returns ``[cfg.docking.mode]`` for every tier,
-because ``TierCfg`` has no field with which a tier could say otherwise. That is what makes
-``docking.mode`` do something: before this stage existed nothing read it, and a config key that
-changes nothing is a trap. A regime switches the question by setting one key. Running two sites in
-one campaign needs a per-tier field, which is noted in the report rather than invented here, and
-would also need ``assign_tiers`` to stop refusing two tiers over the same positions.
+``site`` is the question a row asked: ``pore``, ``funnel`` or ``unconstrained``. A tier docks at its
+own ``site`` when it names one and at ``cfg.docking.mode`` when it does not (:func:`tier_sites`),
+and ``assign_tiers`` keys tier ownership on ``(position, site)`` — so one position may be claimed by
+two tiers asking two different questions, each with its own trajectory budget, while a genuine
+double-claim at one site is still refused. That default is what makes ``docking.mode`` do something:
+before this stage existed nothing read it, and a config key that changes nothing is a trap.
+
+**A tier at another site is not a screen of the primary tier**, and :func:`screen_tiers` is where
+that is decided: a promotion may only lift out of a tier at the primary tier's own site. Design 5.3's
+unconstrained search is a *parallel campaign* over the same residues, not a cheap pass at the same
+question, and promoting out of it would redock a variant that looked interesting under no restraint
+into the pore-restrained tier and then contrast it against pore-docked ligands — the comparison
+across two sites 5.3 forbids, arriving as a plausible number rather than as an error.
+:func:`parallel_tiers` names them, ``meta["tiers"][name]["role"]`` reports which each tier is, and a
+parallel tier is docked, reported, and never promoted out of.
 
 Promotion
 ---------
 ``docking.promote`` is honoured and, like ``mode``, had no reader before this stage. When it is on
-and a screen tier has positions, the wild-type assembly is docked once per screen ligand at the
-screen's own depth (comparing a 25-trajectory variant against a 100-trajectory wild type would be
+and a screen tier has positions, the wild-type assembly is docked once per screen tier per ligand of
+that tier, at that tier's own depth (comparing a 25-trajectory variant against a 100-trajectory wild type would be
 comparing two sampling depths), and :func:`bmcpore.scan.should_promote` is asked per position
 against **that position's own measured spread**: the largest per-variant trial spread at the
 position, which is a within-variant noise estimate and conservative. Pooling trajectories across
 variants would mix between-variant signal into the noise floor. A position promotes if any of the
 screen's ligands promotes it; its variants are then redocked at the primary tier's depth with every
-ligand, as rows carrying ``tier = "primary"`` and ``promoted = True``. The screen rows that earned
+ligand, as rows carrying ``tier = "primary"``, ``promoted = True`` and the site they were screened
+at (which, because a screen shares the primary tier's site, is the primary tier's site). The screen rows that earned
 the promotion stay in the table at their own depth with ``promoted = False``: ``promoted`` is a
 property of the row's provenance (this row exists because of a promotion), not a flag smeared over
 every row of a promoted position. The positions promoted are ``df.loc[df.promoted, "residue_num"]``.
@@ -62,7 +69,10 @@ stochastic search agreed exactly, which means the search did not explore, so ``s
 would promote on any difference at all and the decision would rest on nothing. Promotion is
 therefore refused on a degenerate spread unless ``allow_promotion_on_degenerate_spread=True`` is
 passed; the name says exactly what it permits. Either way ``StageResult.meta["promotion"]`` records
-the spread, whether it was degenerate, and whether the refusal fired.
+the spread, whether it was degenerate, and whether the refusal fired, keyed by
+:func:`promotion_key` on ``(position, site)`` — on the pair, because this is decided per screen tier
+and a position screened at two sites would otherwise have one decision overwrite the other, which
+for a fired refusal means silently dropping the very thing the guard exists to surface.
 
 Contacts, and what a zero-contact funnel row means
 --------------------------------------------------
@@ -95,7 +105,13 @@ Every docked row is appended to ``docking.checkpoint.csv`` the moment it is prod
 (:class:`bmcpore.io.RowCheckpoint`, keyed by ``(residue_num, mut_aa, ligand, tier)``), so a killed
 campaign resumes at the next undocked row. The wild-type baseline is checkpointed too, under tier
 ``wildtype`` at ``residue_num`` 0 — it belongs to the assembly, not to a position — and is filtered
-out of the table. The sidecar records the protocol, the docking config, the tiers, the mode, the
+out of the table. The site is in that key: without it a two-site campaign's wild-type
+baselines share one key and a resume serves one site's baseline as the other's reference energy,
+which looks finished and means nothing. Depth is in the key by way of the tier, which is the only
+thing that sets a depth, so a baseline measured at 25 trajectories and one at 500 sit under the two
+tier names that asked for them; a baseline is stored under **the tier it baselines** rather than
+under a tier of its own, and is identified by ``residue_num`` 0.
+The sidecar records the protocol, the docking config, the tiers, the mode, the
 scope and the hashes of the structure, the ddG table, the params files and **every cached pose**; a
 checkpoint whose sidecar differs is discarded whole, because resuming it would put two protocols, or
 two sets of relaxed poses, in one table. ``--force`` discards it too.
@@ -131,12 +147,16 @@ OUTPUT = "docking.csv"
 SELECTIVITY_OUTPUT = "docking_selectivity.csv"
 GEOMETRY_OUTPUT = "docking_geometry.csv"
 
-#: The tier a promotion redocks into, and the only tier that is not a screen.
+#: The tier a promotion redocks into. See :func:`screen_tiers` for which tiers may feed it.
 PRIMARY_TIER = "primary"
-#: The checkpoint-only tier the wild-type baseline is stored under. Never reaches the table.
-WILDTYPE_TIER = "wildtype"
-#: ``residue_num`` of the wild-type baseline: it is the assembly's, not any position's.
+#: ``residue_num`` and ``mut_aa`` of a wild-type baseline row: it is the assembly's, not any
+#: position's and not any substitution's. A baseline is stored under the TIER IT BASELINES, not
+#: under a tier of its own, because the depth a baseline was measured at is the thing that makes it
+#: usable and a tier is the only thing that sets a depth. It is checkpoint state, filtered out of
+#: every table by ``residue_num``; no variant row can carry an empty ``mut_aa``, so the marker is
+#: unambiguous.
 WILDTYPE_POSITION = 0
+WILDTYPE_MUT = ""
 
 COLUMNS = [
     "residue_num", "ref_aa", "mut_aa", "ligand", "site", "tier", "promoted", "interface_dg",
@@ -154,7 +174,17 @@ SELECTIVITY_COLUMNS = [
 #: itself. Whether a substitution opens or closes the constriction is the mechanism the project
 #: argues about, so it earns a table.
 GEOMETRY_COLUMNS = ["residue_num", "ref_aa", "mut_aa", "pore_diameter"]
-_KEY = ("residue_num", "mut_aa", "ligand", "tier")
+#: What identifies one unit of docking work. ``site`` is in it because a promoted row carries
+#: ``tier = "primary"`` while keeping the site it was screened at, so ``tier`` alone does not fix the
+#: site for every row; without it a two-site campaign's wild-type baselines share one key and a
+#: resume serves one site's baseline as the other's, which looks finished and means nothing.
+#:
+#: Trajectory DEPTH is in this key too, by way of ``tier``, which is the only thing that sets a depth:
+#: a tier name maps to exactly one ``n_trajectories``, so two baselines measured at 25 and at 500 sit
+#: under the two tier names that asked for them. The number itself is deliberately NOT a key field --
+#: the ``n_trajectories`` column is the count that produced data, an outcome rather than a plan
+#: coordinate, and keying on it would let a row's key disagree with the tier that commissioned it.
+_KEY = ("residue_num", "mut_aa", "ligand", "site", "tier")
 
 #: The checkpoint's fields: the table's, plus the screened trial spread and the pore aperture. Both
 #: are resumable STATE as well as (for the aperture) a second table's content. The spread is resumable
@@ -194,7 +224,7 @@ class DockJob:
 
     @property
     def key(self) -> tuple:
-        return (self.residue_num, self.mut_aa, self.ligand, self.tier)
+        return (self.residue_num, self.mut_aa, self.ligand, self.site, self.tier)
 
 
 # ── how a value becomes a CSV field ───────────────────────────────────────────────────────────────
@@ -284,6 +314,20 @@ def _params_path(io: StageIO, ligand: str) -> Path:
     return io.out_dir / "ligands" / f"{ligand}.params"
 
 
+def _missing_inputs(io: StageIO, scope: str, ligands: list[str]) -> list[tuple[Path, str]]:
+    """``(path, stage)`` for every upstream artifact this stage needs and does not have.
+
+    Named from the config alone -- the structure, stage 08's scoped table, and one params file per
+    ligand any tier asks for -- so the answer does not depend on reading any of them. That is what
+    lets a dry run report ``blocked_by`` instead of raising, which is the stage contract in
+    ``bmcpore.stages`` and the behaviour stage 08 already keeps.
+    """
+    wanted = [(io.out_dir / PREPARED, PREPARED_STAGE),
+              (io.out_dir / s08.output_for(scope), s08.STAGE),
+              *((_params_path(io, name), s07.STAGE) for name in ligands)]
+    return [(path, stage) for path, stage in wanted if not path.exists()]
+
+
 def _ddg_table(io: StageIO, scope: str) -> pd.DataFrame:
     """Stage 08's table for ``scope``. Absent is a refusal, never an empty plan."""
     path = io.out_dir / s08.output_for(scope)
@@ -329,7 +373,9 @@ def _jobs(cfg: RegimeConfig, variants: list[tuple[int, str, str]], plans: dict) 
     jobs: list[DockJob] = []
     for name, plan in plans.items():
         ligands = _ligands_of(cfg, cfg.docking.tiers[name])
-        for site in tier_sites(cfg, name):
+        # The plan's site, which assign_tiers already resolved. `tier_sites` is the same resolution
+        # exposed for a caller holding only a config, and a test pins the two together.
+        for site in [plan.site]:
             for pos in plan.positions:
                 for _, ref, mut in by_position.get(pos, []):
                     for ligand in ligands:
@@ -338,9 +384,28 @@ def _jobs(cfg: RegimeConfig, variants: list[tuple[int, str, str]], plans: dict) 
     return jobs
 
 
-def _screen_tiers(plans: dict) -> list[str]:
-    """The tiers a promotion can lift out of: every tier that is not the primary one, in config order."""
-    return [name for name in plans if name != PRIMARY_TIER]
+def screen_tiers(plans: dict) -> list[str]:
+    """The tiers a promotion may lift out of: not the primary tier, and **at the primary tier's site**.
+
+    A tier at a different site is not a screen of the primary tier. It is a parallel campaign asking a
+    different question of the same residues -- design 5.3's unconstrained search is exactly that -- and
+    promoting out of it would redock a variant that looked interesting under *no* restraint into the
+    *pore*-restrained tier, then contrast it against pore-docked ligands. That is the comparison
+    across two sites 5.3 forbids, and it would arrive as a plausible number rather than as an error.
+
+    With no primary tier there is no primary site, so nothing is a screen; :func:`_promote` refuses
+    that configuration outright rather than dropping the promotion quietly.
+    """
+    if PRIMARY_TIER not in plans:
+        return []
+    site = plans[PRIMARY_TIER].site
+    return [name for name, plan in plans.items() if name != PRIMARY_TIER and plan.site == site]
+
+
+def parallel_tiers(plans: dict) -> list[str]:
+    """The non-primary tiers at some OTHER site: asked, reported, and never promoted out of."""
+    screens = set(screen_tiers(plans))
+    return [name for name in plans if name != PRIMARY_TIER and name not in screens]
 
 
 # ── currency ──────────────────────────────────────────────────────────────────────────────────────
@@ -528,6 +593,15 @@ def _write_table(path: Path, rows: list[dict], columns: list[str]) -> None:
 
 # ── promotion ─────────────────────────────────────────────────────────────────────────────────────
 
+def promotion_key(position: int, site: str) -> str:
+    """The key a promotion decision is reported under: ``"55@pore"``.
+
+    A pair, because the decision belongs to a position **as screened at one site**. JSON object keys
+    are strings, so the pair is spelled rather than tupled.
+    """
+    return f"{position}@{site}"
+
+
 def position_spread(spreads: list[float]) -> float:
     """A position's measured noise floor: the largest per-variant trial spread, NaN if none measured.
 
@@ -600,18 +674,24 @@ def geometry_rows(rows: list[dict]) -> list[dict]:
     one variant's name, which is the thing the checkpoint's sidecar exists to prevent and worth
     failing on rather than picking a winner.
     """
-    seen: dict[tuple, str] = {}
+    seen: dict[tuple[int, str], tuple[str, str]] = {}
     for row in rows:
-        key = (int(row["residue_num"]), row["ref_aa"], row["mut_aa"])
-        if key in seen and seen[key] != row["pore_diameter"]:
+        # Keyed on (residue_num, mut_aa), the same pair `run`'s measurement cache uses and the pair
+        # this table is declared to be keyed on. `ref_aa` is CARRIED, not part of the key: the
+        # reference residue at a position is a property of the position, so two values for it under
+        # one key is the same kind of fault as two apertures and is reported the same way rather than
+        # silently producing two rows for one variant.
+        key = (int(row["residue_num"]), row["mut_aa"])
+        value = (row["ref_aa"], row["pore_diameter"])
+        if key in seen and seen[key] != value:
             raise RuntimeError(
                 f"{STAGE}: variant {row['ref_aa']}{row['residue_num']}{row['mut_aa']} has two "
-                f"different pore diameters ({seen[key]!r} and {row['pore_diameter']!r}); its rows "
-                f"did not come from one structure"
+                f"different pore diameters or reference residues ({seen[key]!r} and {value!r}); its "
+                f"rows did not come from one structure"
             )
-        seen.setdefault(key, row["pore_diameter"])
+        seen.setdefault(key, value)
     return [{"residue_num": pos, "ref_aa": ref, "mut_aa": mut, "pore_diameter": diameter}
-            for (pos, ref, mut), diameter in seen.items()]
+            for (pos, mut), (ref, diameter) in seen.items()]
 
 
 # ── the stage ─────────────────────────────────────────────────────────────────────────────────────
@@ -632,38 +712,50 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     """
     out = io.out_dir / OUTPUT
     sel_out, geom_out = io.out_dir / SELECTIVITY_OUTPUT, io.out_dir / GEOMETRY_OUTPUT
-    prepared = io.out_dir / PREPARED
-    if not prepared.exists():
+
+    # Every upstream artifact is checked BEFORE anything is read, because a dry run has to be able to
+    # answer "what would this cost, and could it start?" on a tree where stage 08 has not run. Design
+    # 10 makes dry-run costing a requirement rather than a nicety: this stage dominates the runtime,
+    # so the question is usually asked before the inputs exist. A real run raises; a dry run reports.
+    tier_ligands = {name: _ligands_of(cfg, tier) for name, tier in cfg.docking.tiers.items()}
+    every_ligand = sorted({name for names in tier_ligands.values() for name in names})
+    missing = _missing_inputs(io, scope, every_ligand)
+    if missing:
+        text = "; ".join(f"{path} is missing; run {stage} first" for path, stage in missing)
         if io.dry_run:
             return StageResult(STAGE, [], skipped=False,
-                               meta={"dry_run": True, "would_run": False,
-                                     "blocked_by": f"{prepared} is missing; run {PREPARED_STAGE} first"})
-        raise MissingUpstreamOutput(f"{STAGE}: {prepared.name} is missing; run {PREPARED_STAGE} first")
+                               meta={"dry_run": True, "would_run": False, "blocked_by": text})
+        path, stage = missing[0]
+        raise MissingUpstreamOutput(f"{STAGE}: {path.name} is missing; run {stage} first" + (
+            f". Expected at {path}." if path.name.startswith("ddg_scan") else ""))
 
     df = _ddg_table(io, scope)
     variants, absent = _dockable(io, df)
     selected = sorted({int(n) for n in df["residue_num"]})
     plans = assign_tiers(cfg.docking, cfg.pore_positions, selected)
     jobs = _jobs(cfg, variants, plans)
-    tier_ligands = {name: _ligands_of(cfg, tier) for name, tier in cfg.docking.tiers.items()}
-    every_ligand = sorted({name for names in tier_ligands.values() for name in names})
-    for name in every_ligand:
-        path = _params_path(io, name)
-        if not path.exists():
-            if io.dry_run:
-                return StageResult(STAGE, [], skipped=False,
-                                   meta={"dry_run": True, "would_run": False,
-                                         "blocked_by": f"{path} is missing; run {s07.STAGE} first"})
-            raise MissingUpstreamOutput(f"{STAGE}: {path.name} is missing; run {s07.STAGE} first")
-
     inputs = _inputs(io, scope, variants, every_ligand)
     params = _params(cfg, scope, jobs, allow_promotion_on_degenerate_spread)
     protocol = ScoreProtocol.from_config(cfg)
 
     reason = "forced" if io.force else _stale_reason(io, params, inputs)
-    tier_meta = {name: {"n_positions": len(plan.positions), "ligands": tier_ligands[name],
-                        "n_trajectories": plan.n_trajectories, "sites": tier_sites(cfg, name)}
-                 for name, plan in plans.items()}
+    screens, parallel = screen_tiers(plans), parallel_tiers(plans)
+    baselines = cfg.docking.promote and PRIMARY_TIER in plans
+
+    def role(name: str) -> str:
+        return PRIMARY_TIER if name == PRIMARY_TIER else ("screen" if name in screens else "parallel")
+
+    tier_meta = {
+        name: {
+            "n_positions": len(plan.positions), "ligands": tier_ligands[name],
+            "n_trajectories": plan.n_trajectories, "site": plan.site, "role": role(name),
+            # The wild-type baseline this tier pays for: its own ligands at its own depth, and zero
+            # for the primary tier and for a parallel-site tier, which is never promoted out of.
+            "n_baseline_trajectories": (len(tier_ligands[name]) * plan.n_trajectories
+                                        if baselines and name in screens and plan.positions else 0),
+        }
+        for name, plan in plans.items()
+    }
     if reason is None:
         return StageResult(STAGE, [out, sel_out, geom_out], skipped=True,
                            meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
@@ -710,7 +802,8 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
         return row
 
     done = cp.done_keys()
-    rows = {(int(r["residue_num"]), r["mut_aa"], r["ligand"], r["tier"]): r for r in cp.rows()}
+    rows = {(int(r["residue_num"]), r["mut_aa"], r["ligand"], r["site"], r["tier"]): r
+            for r in cp.rows()}
     # Resumed state: an aperture already recorded is not measured again. What guarantees it is the
     # SAME aperture is the sidecar, which hashes every cached pose and discards the checkpoint when
     # one changes; this line is what keeps a resume from paying for the measurement twice and from
@@ -728,7 +821,7 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
             docked(job, _pose_path(io, job.ref_aa, job.residue_num, job.mut_aa))
 
     every_row = list(cp.rows())
-    table = [r for r in every_row if r["tier"] != WILDTYPE_TIER]
+    table = [r for r in every_row if int(r["residue_num"]) != WILDTYPE_POSITION]
     _write_table(out, table, COLUMNS)
     _write_table(sel_out, selectivity_rows(table), SELECTIVITY_COLUMNS)
     _write_table(geom_out, geometry_rows(table), GEOMETRY_COLUMNS)
@@ -737,7 +830,7 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     # The wild type's own aperture, when a screen tier forced it to be docked: the reference the
     # variants' apertures are read against. Absent, rather than NaN, when nothing needed it.
     wt_diameter = next((_float(r["pore_diameter"]) for r in every_row
-                        if r["tier"] == WILDTYPE_TIER), None)
+                        if int(r["residue_num"]) == WILDTYPE_POSITION), None)
     return StageResult(STAGE, [out, sel_out, geom_out], skipped=False,
                        meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
                              "n_rows": len(table), "n_promoted_rows": len(promoted_jobs),
@@ -753,15 +846,30 @@ def _promote(cfg, io, plans, tier_ligands, variants, done, rows, docked,
 
     Returns ``({}, [])`` when ``docking.promote`` is off or every screen tier is empty — the shipped
     case, and not an error. A promotion needs a ``primary`` tier to redock into; a config that asks
-    for promotion with a populated screen and no primary tier is refused rather than silently
-    dropping the promotion.
+    for promotion with a populated tier and no primary tier is refused rather than silently dropping
+    the promotion. Only :func:`screen_tiers` may be lifted out of: a tier at another site is a
+    parallel campaign, is reported as one, and gets no baseline.
+
+    **Where the baseline's cost is charged.** One wild-type dock per screen tier per ligand of that
+    tier, at that tier's own depth — so the cost belongs to the screen that needs it and is
+    ``len(screens) x len(screen ligands) x screen depth`` trajectories, reported per tier as
+    ``meta["tiers"][name]["n_baseline_trajectories"]``. It has to be the screen's depth: a
+    25-trajectory variant compared against a 100-trajectory wild type is a comparison of two
+    sampling depths. A parallel-site tier gets **no** baseline at all, which is where an earlier
+    unbudgeted dock went: it was paid for outside every tier's budget to support a promotion that is
+    now refused on principle, so the cost is removed rather than relocated.
     """
-    screens = {name: plans[name] for name in _screen_tiers(plans) if plans[name].positions}
-    if not cfg.docking.promote or not screens:
+    if not cfg.docking.promote:
         return {}, []
     if PRIMARY_TIER not in plans:
-        raise ValueError(f"{STAGE}: docking.promote is on and tier(s) {sorted(screens)} have positions, "
-                         f"but there is no {PRIMARY_TIER!r} tier to redock them at")
+        populated = sorted(n for n, plan in plans.items() if plan.positions)
+        if populated:
+            raise ValueError(f"{STAGE}: docking.promote is on and tier(s) {populated} have positions, "
+                             f"but there is no {PRIMARY_TIER!r} tier to redock them at")
+        return {}, []
+    screens = {name: plans[name] for name in screen_tiers(plans) if plans[name].positions}
+    if not screens:
+        return {}, []
     primary = plans[PRIMARY_TIER]
     primary_ligands = tier_ligands[PRIMARY_TIER]
     by_position: dict[int, list[tuple[int, str, str]]] = {}
@@ -775,16 +883,16 @@ def _promote(cfg, io, plans, tier_ligands, variants, done, rows, docked,
         for site in tier_sites(cfg, name):
             wt_dg = {}
             for ligand in ligands:
-                job = DockJob(WILDTYPE_POSITION, "", "", ligand, site, WILDTYPE_TIER, False,
+                job = DockJob(WILDTYPE_POSITION, "", WILDTYPE_MUT, ligand, site, name, False,
                               plan.n_trajectories)
                 row = rows.get(job.key) if job.key in done else None
                 if row is None:
                     row = docked(job, io.out_dir / PREPARED)
                 wt_dg[ligand] = _float(row["interface_dg"])
             for pos in plan.positions:
-                group = [rows[(p, m, lig, name)]
+                group = [rows[(p, m, lig, site, name)]
                          for p, _, m in by_position.get(pos, []) for lig in ligands
-                         if (p, m, lig, name) in rows]
+                         if (p, m, lig, site, name) in rows]
                 if not group:
                     continue
                 spread = position_spread([_spread_of(r) for r in group])
@@ -794,7 +902,12 @@ def _promote(cfg, io, plans, tier_ligands, variants, done, rows, docked,
                 decision = _promotion_decision(wt_dg, per_ligand, spread, allow_degenerate)
                 decision["tier"] = name
                 decision["site"] = site
-                promotion[str(pos)] = decision
+                # Keyed on (position, site), not on position: this loop runs per tier, and a position
+                # screened at two sites would otherwise have one decision overwrite the other -- which
+                # for a `refused_for_degenerate_spread: True` means silently dropping the refusal the
+                # guard exists to make visible. `assign_tiers` keeps positions disjoint within a site,
+                # so (position, site) is unique.
+                promotion[promotion_key(pos, site)] = decision
                 if decision["promoted"]:
                     jobs.extend(
                         DockJob(p, ref, mut, lig, site, PRIMARY_TIER, True, primary.n_trajectories)

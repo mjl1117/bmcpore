@@ -91,7 +91,7 @@ The last line reads `N passed, 62 deselected` (no skips when `muscle` and `clust
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave
 `6 passed`. A later snapshot (2026-12-09), once the `rosetta` marker existed, gave
 `692 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`. A third snapshot
-(2026-12-10), with stage 09 in place, gave `1129 passed, 62 deselected`, and
+(2026-12-10), with stage 09 in place, gave `1137 passed, 62 deselected`, and
 `pytest -m rosetta` gave `50 passed` in 75 s.
 
 The `rosetta` tests need no network and no committed structure: the assembly they score is built
