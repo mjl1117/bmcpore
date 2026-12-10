@@ -142,29 +142,36 @@ class DockingCfg:
     funnel_radius: float = 18.0
     # The ball the funnel restraint holds the ligand inside, both in angstroms: its radius, and how
     # far along the concave face its centre sits from the ring's mid-plane. PER REGIME, like
-    # `funnel_radius` and for the same reason - see each config file.
+    # `funnel_radius` - see each config file for its own derivation.
     #
     # What the ball is for: covering the funnel MOUTH above the constriction. Axis-centred, lowest
     # point clear of the mid-plane (below which the constriction lies), widest point inside the rim.
-    # It is NOT required to contain the funnel lysine's side-chain tip, and it cannot be: on 5D6V that
-    # tip sits 12.08 A out from the axis, and an axis-centred ball containing it while clearing the
-    # mid-plane needs a radius of at least 19.65 A - as wide as the funnel itself, which is no
-    # restraint at all. The lysine charges the volume the ligand is held in; it need not be inside the
-    # ball. Whether it is, is a reported property of each regime (the tests measure it), not a
-    # constraint.
     #
-    # Shipped radii leave a stated margin rather than being fitted to a measured point: radius =
-    # funnel_radius - 4.0 (a backbone shell's worth of rim clearance, so a rim re-measured 4 A tighter
-    # does not invalidate the ball) and offset = radius + 1.0 (the lowest point 1.0 A above the
-    # mid-plane). The first version of these keys sat 0.21 A inside a rounded measurement of one
-    # structure's lysine, which was too tight to survive re-measuring it.
+    # SIZED BY CRITERION, not by preference: the largest radius, on a 0.5 A grid, whose volume lying
+    # ABOVE the structure's highest in-funnel backbone atom is at most 20% - with the centre placed as
+    # low as the mid-plane clearance allows, since that is strictly best for the same radius. The
+    # fraction is a spherical cap: with the centre at radius + 1.0 the top sits at 2 * radius + 1.0,
+    # so a funnel of depth D leaves a cap of height a = 2 * radius + 1.0 - D and a share of
+    # a^2 (3 * radius - a) / (4 * radius^3).
     #
-    # `load_config` refuses a ball that crosses the mid-plane or passes the rim; those two refusals
-    # are the hard limits and the margins above are a policy on top of them. A ball, rather than a
-    # half-space plus a radius, because Rosetta restraints measure distances to points and not to a
-    # line; see `bmcpore.rosetta.docking.funnel_ball` for the virtual-residue alternative.
-    funnel_restraint_radius: float = 12.0
-    funnel_restraint_offset: float = 13.0
+    # Why that criterion and not "no solvent at all": a sphere is the wrong shape for a funnel and no
+    # parameter fixes that. A funnel is 13-14 A deep and 16-20 A wide, so an axis-centred sphere
+    # reaching the rim must stand about twice as tall as the funnel. Zero solvent needs radius
+    # (D - 1) / 2, which is 6.0-6.5 A and gives up two thirds of the funnel's radial extent. 20% buys
+    # back half of it. A cone or a disc would fit properly, and Rosetta cannot express either without
+    # a virtual residue on the axis, which would shift every pose index (see
+    # `bmcpore.rosetta.docking.funnel_ball`). There is deliberately NO funnel-depth key: the depth is
+    # an input to the derivation above, recorded in each config's comment, not a knob, because a knob
+    # would imply control over an axial extent the sphere cannot honour.
+    #
+    # It is NOT required to contain the funnel lysine's side-chain tip, and at these sizes neither
+    # regime's lysine is inside. The lysine charges the volume the ligand is held in; where it falls
+    # is a reported property (the tests measure it), not a constraint.
+    #
+    # `load_config` refuses a ball that crosses the mid-plane or passes the rim; those two are the
+    # hard limits and everything above is a policy on top of them.
+    funnel_restraint_radius: float = 8.0
+    funnel_restraint_offset: float = 9.0
 
 
 @dataclass(frozen=True)

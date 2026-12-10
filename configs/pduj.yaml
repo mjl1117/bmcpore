@@ -99,16 +99,19 @@ docking:
   # whether it lies inside it. The region the restraint confines the ligand to is the two keys below.
   funnel_radius: 20.0
   # The ball the funnel restraint holds the ligand in: radius, and the centre's offset from the ring's
-  # mid-plane along the concave face. PER REGIME, and these are NOT PduA's values: sharing them was a
-  # mistake. PduJ's funnel is 4 A wider, so a ball sized for PduA's would leave 8 A of this funnel's
-  # mouth outside it. Same rule as PduA: radius = funnel_radius - 4.0 for rim clearance, offset =
-  # radius + 1.0 so the lowest point clears the mid-plane and the constriction below it.
-  # Reported, not required: 5D6V's K36 NZ (r = 12.08, t = +4.65, measured) is 17.28 A from this ball's
-  # centre against a radius of 16.0, so it falls OUTSIDE by 1.28 A - and that is fine. An axis-centred
-  # ball that contained it while clearing the mid-plane would need a radius of 19.65 A, as wide as the
-  # whole funnel, which would restrain nothing. The lysine charges the volume the ligand is held in.
-  funnel_restraint_radius: 16.0
-  funnel_restraint_offset: 17.0
+  # mid-plane along the concave face. PER REGIME, and NOT PduA's: sharing them was a mistake once
+  # already. Same criterion, this structure's numbers: 5D6V's funnel is about 14 A deep, so radius 9.0
+  # leaves 18.9% of the ball's volume above the shell (9.5 would leave 23.6%), and the ball spans
+  # t = +1 to +19. It reaches 9 of this funnel's 20 A radius.
+  # What this gives up: more than half of PduJ's radial extent is outside the free region - its funnel
+  # is wider than PduA's but no deeper, so a sphere covers proportionally less of it. The restraint
+  # biases toward the inner part of the mouth.
+  # Reported, not required: K36's NZ (r = 12.08, t = +4.65, measured) is 13.21 A from this ball's
+  # centre, 4.21 A outside it. An axis-centred ball containing it while clearing the mid-plane would
+  # need a radius of 21.8 A inside a 20 A funnel - impossible - and even at a bare 0.5 A clearance it
+  # would need 19.66 A, which is 98% of the funnel and would restrain nothing.
+  funnel_restraint_radius: 9.0
+  funnel_restraint_offset: 10.0
   tiers:
     primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
       positions: pore

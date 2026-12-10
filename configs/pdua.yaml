@@ -88,17 +88,18 @@ docking:
   # inside it. The region the restraint actually confines the ligand to is the two keys below.
   funnel_radius: 16.0
   # The ball the funnel restraint holds the ligand in: radius, and the centre's offset from the ring's
-  # mid-plane along the concave face. PER REGIME, because it is placed inside this regime's funnel.
-  # Its job is to cover the funnel mouth above the constriction (which lies at about t = -1 to -7),
-  # not to contain any particular atom: radius = funnel_radius - 4.0 leaves a backbone shell's worth
-  # of rim clearance, and offset = radius + 1.0 puts the lowest point 1.0 A above the mid-plane.
-  # load_config refuses a ball that crosses the mid-plane or passes the rim.
-  # Reported, not required: 3NGK's K37 NZ (r = 8.87, t = +5.02) is 11.93 A from this ball's centre
-  # against a radius of 12.0, so it falls just inside - by 0.07 A, which is a measurement and not a
-  # margin anyone should rely on. The lysine charges the volume the ligand is held in; the restraint
-  # does not have to enclose it. PduJ's lysine sits further out and falls outside its ball.
-  funnel_restraint_radius: 12.0
-  funnel_restraint_offset: 13.0
+  # mid-plane along the concave face. PER REGIME, because it is sized against this structure.
+  # Derivation: 3NGK's funnel is about 13 A deep (highest in-funnel backbone atom above the mid-plane),
+  # the centre sits 1.0 A above the lowest point the mid-plane clearance allows, and the radius is the
+  # largest on a 0.5 A grid whose volume above t = 13 A stays under 20%. radius 8.0 gives 15.6% (8.5
+  # would give 20.9%). The ball therefore spans t = +1 to +17 and reaches 8 of the funnel's 16 A radius.
+  # What this gives up: the outer HALF of the funnel's radial extent is outside the free region, so a
+  # ligand out there pays the flat-harmonic penalty instead of being free - the restraint biases toward
+  # the inner half of the mouth, which is where the pore lysines point.
+  # Reported, not required: K37's NZ (r = 8.87, t = +5.02) is 9.72 A from this ball's centre, 1.72 A
+  # outside it. That is expected and fine - the lysine charges the volume the ligand is held in.
+  funnel_restraint_radius: 8.0
+  funnel_restraint_offset: 9.0
   tiers:
     primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
       positions: pore

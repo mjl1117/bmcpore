@@ -319,8 +319,8 @@ def test_a_config_written_before_the_modes_existed_loads_as_the_pore_run(tmp_pat
     assert "mode" not in MINIMAL["docking"] and "funnel_radius" not in MINIMAL["docking"]
     cfg = load_config(_write(tmp_path, MINIMAL))
     assert cfg.docking.mode == "pore" and cfg.docking.funnel_radius == 18.0
-    assert cfg.docking.funnel_restraint_radius == 12.0
-    assert cfg.docking.funnel_restraint_offset == 13.0
+    assert cfg.docking.funnel_restraint_radius == 8.0
+    assert cfg.docking.funnel_restraint_offset == 9.0
 
 
 def test_the_old_restraint_key_is_refused_so_a_stale_pair_cannot_be_misread(tmp_path):
@@ -456,23 +456,60 @@ def test_each_regimes_pore_positions_read_KIGSG_in_its_own_reference(config, acc
 # regime's lysine, which is a property and not a requirement. See below for why it cannot be one.
 LYSINE_NZ = {"pdua.yaml": (8.87, 5.02), "pduj.yaml": (12.08, 4.65)}
 
-# Rim clearance and mid-plane clearance the shipped balls are sized to leave, in angstroms.
-RIM_CLEARANCE, MID_PLANE_CLEARANCE = 4.0, 1.0
+# How far above the mid-plane the shipped balls keep their lowest point, in angstroms.
+MID_PLANE_CLEARANCE = 1.0
+
+# Each regime's funnel depth in angstroms - the highest in-funnel backbone atom above the mid-plane,
+# as the author measured it on 3NGK and 5D6V. An INPUT to the radius derivation, recorded here and in
+# the config comments; deliberately not a config key, because a sphere cannot honour an axial extent.
+FUNNEL_DEPTH = {"pdua.yaml": 13.0, "pduj.yaml": 14.0}
+
+# The share of the restraint's volume that may sit above the structure. The criterion the radii were
+# chosen by: the largest radius on a 0.5 A grid that stays under this.
+MAX_SOLVENT_SHARE = 0.20
+
+
+def solvent_share(radius, depth, clearance=MID_PLANE_CLEARANCE):
+    """Fraction of the restraint ball's volume lying above ``depth``.
+
+    A spherical cap, written out: with the centre at ``radius + clearance`` the top of the ball is at
+    ``2 * radius + clearance``, so the cap above ``depth`` has height ``a`` and volume
+    ``pi a^2 (3 r - a) / 3`` against the sphere's ``4 pi r^3 / 3``. An independent oracle in the sense
+    that matters here - the shipped code computes no such fraction; this is the criterion the shipped
+    radius was chosen by, so the test can check the choice rather than restate it.
+    """
+    a = 2 * radius + clearance - depth
+    return 0.0 if a <= 0 else a * a * (3 * radius - a) / (4 * radius ** 3)
 
 
 @pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
-def test_each_regimes_funnel_ball_covers_the_mouth_with_a_stated_margin(config):
-    """The ball's actual requirement: cover the funnel mouth, with room to spare at both ends.
+def test_each_regimes_funnel_ball_is_the_largest_one_under_the_solvent_bound(config):
+    """The criterion the radii were chosen by, recomputed from the funnel depths.
 
-    ORACLE: the shipped policy written out - radius = funnel_radius - 4.0, offset = radius + 1.0. The
-    margins are the point. The first version of these keys was fitted to a rounded measurement of one
-    structure's lysine and sat 0.21 A inside it, which no re-measurement would have survived.
+    ORACLE: `solvent_share`, the spherical-cap formula written out, against the depth measured for
+    each structure. The assertion is two-sided - this radius is under the bound AND the next step up
+    the 0.5 A grid is over it - so a radius chosen by preference rather than by the criterion fails.
     """
     dock = load_config(CONFIGS / config).docking
-    assert dock.funnel_radius - dock.funnel_restraint_radius == pytest.approx(RIM_CLEARANCE)
+    depth = FUNNEL_DEPTH[config]
+    assert solvent_share(dock.funnel_restraint_radius, depth) <= MAX_SOLVENT_SHARE
+    assert solvent_share(dock.funnel_restraint_radius + 0.5, depth) > MAX_SOLVENT_SHARE
+    # The shares themselves, so a reader sees what the restraint actually covers.
+    expected = {"pdua.yaml": 0.156, "pduj.yaml": 0.189}[config]
+    assert solvent_share(dock.funnel_restraint_radius, depth) == pytest.approx(expected, abs=0.001)
+
+
+@pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
+def test_each_regimes_funnel_ball_clears_the_mid_plane_and_the_rim(config):
+    # The two hard limits, restated against the shipped values rather than against a rejection, plus
+    # the placement rule: the centre sits as low as the clearance allows, which for a given radius is
+    # what minimises the share above the shell.
+    dock = load_config(CONFIGS / config).docking
     assert dock.funnel_restraint_offset - dock.funnel_restraint_radius == pytest.approx(MID_PLANE_CLEARANCE)
-    # And the ball is worth having: it covers most of the mouth rather than a token sphere near the axis.
-    assert dock.funnel_restraint_radius >= 0.5 * dock.funnel_radius
+    assert dock.funnel_restraint_radius < dock.funnel_radius
+    # What is given up: the ball reaches this much of the funnel's radial extent, and no more.
+    coverage = dock.funnel_restraint_radius / dock.funnel_radius
+    assert coverage == pytest.approx({"pdua.yaml": 0.50, "pduj.yaml": 0.45}[config], abs=0.01)
 
 
 @pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
@@ -480,7 +517,7 @@ def test_the_two_regimes_funnel_balls_are_not_the_same_ball(config):
     # They were identical once, which was PduA's ball used for PduJ's 4 A wider funnel. Asserted per
     # regime against the written-out values so neither can drift back to the other's.
     dock = load_config(CONFIGS / config).docking
-    expected = {"pdua.yaml": (12.0, 13.0), "pduj.yaml": (16.0, 17.0)}[config]
+    expected = {"pdua.yaml": (8.0, 9.0), "pduj.yaml": (9.0, 10.0)}[config]
     assert (dock.funnel_restraint_radius, dock.funnel_restraint_offset) == expected
 
 
@@ -500,15 +537,15 @@ def test_where_each_regimes_funnel_lysine_sits_relative_to_its_ball_is_reported(
     dock = load_config(CONFIGS / config).docking
     r, t = LYSINE_NZ[config]
     reach = math.hypot(r, dock.funnel_restraint_offset - t)
-    expected = {"pdua.yaml": 11.93, "pduj.yaml": 17.28}[config]
+    expected = {"pdua.yaml": 9.72, "pduj.yaml": 13.21}[config]
     assert reach == pytest.approx(expected, abs=0.01)
-    # The DISTANCE is pinned; whether it falls inside is deliberately not asserted for PduA, where it
-    # clears the radius by 0.07 A. Asserting containment at that margin would be asserting a
-    # coincidence of two rounded measurements, and containment is not a requirement any more.
-    assert abs(reach - dock.funnel_restraint_radius) == pytest.approx(
-        {"pdua.yaml": 0.07, "pduj.yaml": 1.28}[config], abs=0.01)
+    # At the sizes the solvent criterion gives, BOTH lysines fall outside, by 1.72 and 4.21 A. Real
+    # margins, so both are asserted; an earlier larger ball put PduA's 0.07 A inside, which was a
+    # coincidence of two rounded measurements and was deliberately not asserted.
+    assert reach > dock.funnel_restraint_radius
+    assert reach - dock.funnel_restraint_radius == pytest.approx(
+        {"pdua.yaml": 1.72, "pduj.yaml": 4.21}[config], abs=0.01)
     if config == "pduj.yaml":
-        assert reach > dock.funnel_restraint_radius     # outside by 1.28 A: a real margin, so asserted
         # What "contains (r, t) and keeps the lowest point `clear` above the mid-plane" forces: with
         # the centre at rho + clear, r^2 + (rho - (t - clear))^2 <= rho^2, so with d = t - clear,
         # rho >= (r^2 + d^2) / (2 d). Even at the barest 0.5 A clearance that is 19.65 A, wider than

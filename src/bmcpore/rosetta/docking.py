@@ -238,12 +238,25 @@ def funnel_ball(
     region the funnel mode exists to search. ``load_config`` and this function both refuse a ball that
     crosses the mid-plane or passes the rim.
 
-    Known and deliberate: the ball reaches ``offset + radius`` ABOVE the mid-plane (25 A on PduA, 33 A
-    on PduJ), which is above the shell surface, because nothing here configures the funnel's depth.
-    The restraint's job is to keep the ligand on the concave side and inside the funnel's radius; what
-    keeps it against the protein is the score function, not this ball. A ligand that drifted high into
-    solvent scores no interface and is reported as a non-binder, so this costs sampling rather than
-    correctness - but if the funnel's depth is worth configuring, this is where it would be used.
+    **A sphere is the wrong shape for a funnel, and the configured radius is a managed compromise
+    rather than a fit.** A funnel is 13-14 A deep and 16-20 A wide, so an axis-centred sphere that
+    reached the rim would stand about twice as tall as the funnel is deep and most of it would be
+    solvent above the shell. At the first sizes this code shipped (radius 12 and 16) that was 50% of
+    the ball's volume on PduA and 64% on PduJ - at which point a "non-binder" verdict could be
+    reporting the restraint's geometry rather than the protein, which is a correctness problem and not
+    an efficiency one.
+
+    So the radius is sized by criterion: the largest on a 0.5 A grid whose volume above the
+    structure's highest in-funnel backbone atom stays under 20%, with the centre as low as the
+    mid-plane clearance allows. That gives radius 8.0 at 15.6% on PduA and 9.0 at 18.9% on PduJ (see
+    each config's comment for the arithmetic). **The residual is real and is not zero:** about a
+    sixth of the restraint's free volume is still solvent, and in exchange the ball reaches only half
+    of PduA's radial extent and 45% of PduJ's - the outer part of each funnel is outside the free
+    region, so a ligand there pays the flat-harmonic penalty rather than being free.
+
+    There is no funnel-depth parameter and should not be: the depth is an input to the derivation
+    above, not a control. A cone or a disc would fit the funnel properly; neither can be written with
+    point-distance restraints, and the virtual-residue construction that could is rejected below.
 
     Rejected alternative, and why this is a ball at all: Rosetta's restraints measure the distance
     between two atoms or between an atom and a point, never the distance to a line, so "within R of
