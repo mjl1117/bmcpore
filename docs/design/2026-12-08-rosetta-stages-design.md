@@ -156,7 +156,7 @@ is no redistribution problem — only an attribution obligation.
 | Location | Value |
 |---|---|
 | `BMC_ThermoMPNN.py:55` | An absolute path to a ThermoMPNN checkout, `Path("<home>/Desktop/ThermoMPNN")` |
-| `ligand_tools.py:23` | `~/miniforge3/envs/pyrosetta_env/.../pyrosetta/database` |
+| `ligand_tools.py:23` | An absolute path into a conda environment, `<env>/.../pyrosetta/database` |
 | `ligand_tools.py:16` | `molfile_to_params.py` resolved next to the script |
 | `per_position_wt_baselines.py:58`, `run_ssm_pduj.py:25` | `CHAINS = ['A'..'F']` |
 | `*:WT_PDB` | `"PduA_mutants/WT_3NGK.pdb"` |
