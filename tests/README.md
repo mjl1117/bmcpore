@@ -1,7 +1,7 @@
 # tests/
 
-Offline by default. Thirty tests are deselected: eleven marked `network`, one marked `slow`, and
-eighteen marked `rosetta`, which need the user's own PyRosetta licence and install.
+Offline by default. Thirty-one tests are deselected: eleven marked `network`, one marked `slow`, and
+nineteen marked `rosetta`, which need the user's own PyRosetta licence and install.
 `docs/testing.md` has the counts, how to run them, and how to run the suite when pytest and
 Biopython live in different conda environments.
 
@@ -43,3 +43,4 @@ it look like evidence for the hypothesis it was never testing.
 | `fixtures/` | Small hand-written inputs |
 | `test_ligands.py` | PubChem 3D fetch (404 and flat records refused, naming the CID), SDF to molfile, and params generation against a faked runner: a failure leaves nothing, a missing Rosetta release raises the session's message. Also that generated ligand files are gitignored and no Rosetta file is tracked. Marked `network`: the two that really reach PubChem |
 | `test_stage_07.py` | Stage 07 end to end with PubChem and Rosetta's script both faked: the index holds CIDs and hashes and no params body, currency, `--force`, dry run, and no partial output on failure |
+| `test_stage_08.py` | Stage 08 end to end with the scorer, pose loader and pose writer replaced: scope selects the positions and names the output, `ddg_per_chain_reu` is divided by the configured chain count, NaN and a measured 0.0 stay distinct through the CSV, clash rows are kept, an interrupted scan resumes to the same table, a changed protocol or structure discards the checkpoint, poses are written only under `out/`. Marked `rosetta`: one test scans one position of the in-memory ring assembly with the real scorer |

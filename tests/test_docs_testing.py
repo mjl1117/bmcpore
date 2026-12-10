@@ -34,8 +34,8 @@ def _per_file(ids):
 
 def test_the_deselected_counts_in_the_doc_match_what_pytest_collects(collected):
     network, slow, rosetta = (len(collected[m]) for m in ("network", "slow", "rosetta"))
-    assert (network, slow, rosetta) == (11, 1, 18)
-    assert "Thirty tests are deselected" in DOC and network + slow + rosetta == 30
+    assert (network, slow, rosetta) == (11, 1, 19)
+    assert "Thirty-one tests are deselected" in DOC and network + slow + rosetta == 31
     assert f"| `network` | {network} |" in DOC and f"| `slow` | {slow} |" in DOC
     assert f"| `rosetta` | {rosetta} |" in DOC
     assert f"`N passed, {network + slow + rosetta} deselected`" in DOC
@@ -51,9 +51,10 @@ def test_the_per_file_split_in_the_doc_matches_collection(collected):
     assert list(_per_file(collected["slow"])) == ["test_committed_inputs.py"]
     assert "`tests/test_committed_inputs.py`" in DOC
     assert _per_file(collected["rosetta"]) == {"test_rosetta_variants.py": 16, "test_structure.py": 1,
-                                               "test_stage_06.py": 1}
+                                               "test_stage_06.py": 1, "test_stage_08.py": 1}
     assert "sixteen in `tests/test_rosetta_variants.py`" in DOC
     assert "one in `tests/test_structure.py` and one in `tests/test_stage_06.py`" in DOC
+    assert "one in `tests/test_stage_08.py`" in DOC
 
 
 def test_the_default_run_really_deselects_exactly_the_marked_tests(collected):

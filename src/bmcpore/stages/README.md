@@ -19,3 +19,4 @@ registry entry.
 | `s05_coevolution.py` | The MI-APC matrix and the top coevolving pairs |
 | `s06_prepare_structure.py` | The RCSB assembly cleaned to six verified chains, with the configured back-mutations applied |
 | `s07_ligand_params.py` | The configured ligands as Rosetta params, from PubChem 3D records and the user's own `molfile_to_params.py`; the index (gitignored under `out/`, publishable in principle) holds CIDs and hashes, never a params body |
+| `s08_ddg_scan.py` | The saturation ddG scan at two scopes (`selected`, `all`): 19 substitutions per position against a wild-type baseline, resumable through a protocol-stamped checkpoint, clash-dominated rows kept, relaxed mutant poses cached under `out/<regime>/poses/` for stage 09. `run()` takes `scope`; the registry entry runs the default `selected` |

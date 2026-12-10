@@ -70,8 +70,8 @@ def run(cfg, tmp_path, **kw):
     return s07.run(cfg, StageIO(out_dir=tmp_path / "out", **kw))
 
 
-def test_the_stage_is_registered_last_with_its_documented_names():
-    assert list(STAGES)[-1] == s07.STAGE == "07_ligand_params"
+def test_the_stage_is_registered_after_stage_06_with_its_documented_names():
+    assert list(STAGES)[6] == s07.STAGE == "07_ligand_params"
     assert STAGES[s07.STAGE] is s07.run and s07.OUTPUT == "ligands/params_index.json"
 
 
