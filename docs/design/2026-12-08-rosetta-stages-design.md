@@ -275,6 +275,50 @@ becomes informative for the "upstream" half only for a regime that populates
 the screen tier. The result must be reported at that resolution, not as a
 test of upstream positions.
 
+### 5.3 Docking runs in three modes, because the pore is not the only site worth asking about
+
+The pore-constrained mode asks whether a metabolite fits the constriction. That is the headline
+question, but it is not the only one the structure poses.
+
+Measured on 3NGK with the pipeline's own geometry module: along the concave axial direction the
+protein surface falls from +15.2 Å at the rim to −1.1 Å at the axis, a bowl roughly 16 Å deep,
+against about 6 Å of recession on the convex side. The shell is only 5.8 Å thick on the axis and
+roughly 28 Å at the rim. That bowl is the funnel, and the constriction sits just below the
+mid-plane with the funnel opening above it — so a substrate reaches the pore by descending the
+funnel first. The funnel is hypothesised to steer it there.
+
+What charges that funnel is K37 — the first residue of the scanned 37–41 span. Its side-chain tip
+sits at 8.9 Å from the axis and +5.0 Å along it, above the constriction and inside the funnel
+mouth. Of the seven lysines in the chain, it is the only one in the funnel throat: K12 and K72
+point out of the convex face, K26 and K55 sit at the lateral tiling edge, and K86 and K90 line the
+funnel's outer rim. So the pore residue and the funnel residue are the same residue, and the
+existing scan scope already covers it. No extra positions are needed, which is worth saying plainly
+because a reader would otherwise expect a separate funnel residue set.
+
+The three modes:
+
+| Mode | Restraint | Question it answers |
+|---|---|---|
+| `pore` | ligand held near residues 37–41 | does the metabolite fit the constriction? |
+| `funnel` | ligand held on the concave face within the funnel radius | does the funnel bind, and so plausibly steer, the metabolite? |
+| `unconstrained` | none | where does the metabolite bind if no hypothesis is imposed? |
+
+Two consequences for the implementation. First, "the concave face" is a *directional* claim, and
+the pore axis's sign is an arbitrary convention with no physical meaning — so the face must be
+derived from the structure (the direction in which the surface recedes further as the in-plane
+radius falls), never from the sign of an eigenvector. Second, the unconstrained mode must not
+silently inherit the pore restraints. That failure would present as a successful global search that
+was in fact pinned to the pore, which is why a test asserts the unconstrained pose carries no
+constraints at all.
+
+Selectivity contrasts are computed within a site and never across two. A variant that binds the
+funnel well while failing at the constriction is a real result — the funnel steers what the pore
+admits, and the two can disagree.
+
+The unconstrained mode is its own tier in the compute budget rather than a ligand folded into the
+pore tiers: with no restraint it needs far more sampling per variant to find any site reliably, so
+folding it in would multiply the cost of every tier.
+
 ## 6. Config additions
 
 The block below is the shipped `pdua.yaml` shape (PduJ's numbers are PduA's

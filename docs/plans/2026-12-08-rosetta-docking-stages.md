@@ -610,16 +610,24 @@ git commit -m "Measure distance from the pore axis"
 
 ---
 
-### Task 10: `rosetta/docking.py` — constrained docking that does not score its own restraints
+### Task 10: `rosetta/docking.py` — three docking modes that do not score their own restraints
 
 **Files:**
 - Create: `src/bmcpore/rosetta/docking.py`
-- Modify: `src/bmcpore/rosetta/README.md`
-- Test: `tests/test_rosetta_docking.py`
+- Modify: `src/bmcpore/rosetta/geometry.py` (adds `concave_face`, `in_funnel`), `src/bmcpore/rosetta/README.md`, `configs/pdua.yaml`, `configs/pduj.yaml` (add `docking.mode`, `docking.funnel_radius`)
+- Test: `tests/test_rosetta_docking.py`, `tests/test_geometry.py`
 
 **Interfaces:**
-- Consumes: `ScoreProtocol` (Task 2); `DockingCfg` (Task 1); `distance_to_axis` (Task 9).
-- Produces: `DockResult(interface_dg: float, min_distance_to_pore: float, ligand_rmsd: float, contacts: int, trajectories: tuple[float, ...])`; `add_pore_constraints(pose, ligand_resnum, residues, distance, stdev, weight) -> None`; `strip_constraints(pose) -> None`; `dock_variant(pose, ligand_resnum, cfg: DockingCfg, protocol, n_trajectories: int) -> DockResult`.
+- Consumes: `ScoreProtocol` (Task 2); `DockingCfg` (Task 1); `pore_axis`, `distance_to_axis` (Task 9).
+- Produces: `DockMode = Literal["pore", "funnel", "unconstrained"]`; `DockResult(interface_dg: float, min_distance_to_pore: float, distance_from_axis: float, on_concave_face: bool, ligand_rmsd: float, contacts: int, trajectories: tuple[float, ...])`; `add_pore_constraints(pose, ligand_resnum, residues, distance, stdev, weight) -> None`; `add_funnel_constraints(pose, ligand_resnum, centroid, axis, face, max_radius, stdev, weight) -> None`; `strip_constraints(pose) -> None`; `dock_variant(pose, ligand_resnum, cfg: DockingCfg, protocol, n_trajectories: int, mode: DockMode = "pore") -> DockResult`.
+- Produces in `geometry.py` (pure numpy, tested offline): `concave_face(all_coords: np.ndarray, centroid, axis) -> np.ndarray` returning a unit vector along the axis pointing out of the concave face; `in_funnel(point, centroid, axis, face, max_radius) -> bool`.
+
+**Why a second and third mode:** the pore-constrained mode answers whether a metabolite fits the
+constriction. The funnel mode answers a different question the author posed — the concave face
+carries a ~16 Å deep funnel, measured on 3NGK, hypothesised to steer substrate into the pore, and
+K37's side chain (NZ at r=8.9 Å, t=+5.0 Å, above the constriction) is the lysine that charges it.
+So the scanned 37–41 span already contains the funnel residue; no extra positions are needed. The
+unconstrained mode exists for a researcher who wants no hypothesis imposed at all.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -647,6 +655,35 @@ def test_more_trajectories_reduce_the_ligand_rmsd_spread(pose, protocol):
 def test_a_single_trajectory_reports_nan_rmsd_rather_than_zero(pose, protocol):
     # Review Focus 3
     assert math.isnan(dock_variant(pose, lig, cfg, protocol, 1).ligand_rmsd)
+
+def test_unconstrained_mode_attaches_no_constraints_at_all(pose, protocol):
+    # the failure this pins: a blind dock that silently inherited the pore restraints would look
+    # like a successful global search while actually being pinned to the pore
+    dock_variant(pose, lig, cfg, protocol, 2, mode="unconstrained")
+    assert not pose.constraint_set().has_constraints()
+
+def test_funnel_mode_puts_the_ligand_on_the_concave_face_not_the_convex_one(pose, protocol):
+    result = dock_variant(pose, lig, cfg, protocol, 8, mode="funnel")
+    assert result.on_concave_face
+    assert result.distance_from_axis < cfg.funnel_radius
+```
+
+These two are pure numpy and go in `tests/test_geometry.py`, unmarked:
+
+```python
+def test_the_concave_face_of_a_synthetic_bowl_is_the_side_it_opens_towards():
+    # deliberate independent oracle: the bowl is built opening along +z, so the answer is known
+    # by construction rather than recomputed from the code under test
+    coords = bowl_opening_along_z(depth=16.0, rim_radius=18.0)
+    centroid, axis = pore_axis(hexagon_in_xy_plane(radius=10.0), list("ABCDEF"))
+    assert np.dot(concave_face(coords, centroid, axis), [0, 0, 1]) > 0.99
+
+def test_the_concave_face_does_not_depend_on_the_sign_of_the_axis():
+    # the Task 9 contract: the axis sign is an arbitrary convention, so direction must come from
+    # the structure. Flipping the axis must not flip which face is concave.
+    coords, centroid = bowl_opening_along_z(depth=16.0, rim_radius=18.0), np.zeros(3)
+    up = np.array([0.0, 0.0, 1.0])
+    assert np.allclose(concave_face(coords, centroid, up), concave_face(coords, centroid, -up))
 ```
 
 - [ ] **Step 2: Run to verify they fail**
@@ -656,7 +693,15 @@ Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement `docking.py`**
 
-Monte Carlo over `RigidBodyPerturbMover` at the configured translation and rotation ranges with `mc_kt`, pore sidechains and binding site flexible, `n_trajectories` independent runs. Constraints are added before sampling and stripped before `InterfaceAnalyzerMover` scores, which the first test pins.
+Monte Carlo over `RigidBodyPerturbMover` at the configured translation and rotation ranges with `mc_kt`, pore sidechains and binding site flexible, `n_trajectories` independent runs. Constraints are added before sampling and stripped before `InterfaceAnalyzerMover` scores, which the first test pins — and that strip-before-scoring rule applies to all three modes, not only the pore one.
+
+`concave_face` takes the direction in which the surface recedes further as the in-plane radius
+falls: on 3NGK the surface drops 16.0 Å from rim to axis on the concave side against 6.2 Å on the
+convex side, so the measure is unambiguous on real input. It must read the structure only, never
+the sign `pore_axis` happened to return.
+
+Mode dispatch adds no restraints in `unconstrained`, so its sampling needs a wider translation
+range and more trajectories than either restrained mode to find any site reliably.
 
 - [ ] **Step 4: Run to verify they pass**
 
@@ -666,8 +711,8 @@ Expected: marked tests PASS where PyRosetta is installed; default run green.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/bmcpore/rosetta/docking.py src/bmcpore/rosetta/README.md tests/test_rosetta_docking.py
-git commit -m "Dock under pore constraints and score without them"
+git add src/bmcpore/rosetta/docking.py src/bmcpore/rosetta/geometry.py src/bmcpore/rosetta/README.md configs/ tests/test_rosetta_docking.py tests/test_geometry.py
+git commit -m "Dock at the pore, in the funnel, or unconstrained, and score without the restraints"
 ```
 
 ---
@@ -681,7 +726,14 @@ git commit -m "Dock under pore constraints and score without them"
 
 **Interfaces:**
 - Consumes: `dock_variant` (Task 10); `assign_tiers`, `should_promote` (Task 7); stage 08's table and cached poses (Task 8); `pore_diameter` (Task 9).
-- Produces: `STAGE = "09_dock_ligands"`, `OUTPUT = "docking.csv"`; columns `residue_num, ref_aa, mut_aa, ligand, tier, promoted, interface_dg, min_distance_to_pore, distance_from_axis, ligand_rmsd, contacts, n_trajectories` and the contrast table `docking_selectivity.csv` with `d_12pd_minus_pra, d_12pd_minus_prp`.
+- Produces: `STAGE = "09_dock_ligands"`, `OUTPUT = "docking.csv"`; columns `residue_num, ref_aa, mut_aa, ligand, site, tier, promoted, interface_dg, min_distance_to_pore, distance_from_axis, on_concave_face, ligand_rmsd, contacts, n_trajectories` and the contrast table `docking_selectivity.csv` with `site, d_12pd_minus_pra, d_12pd_minus_prp`.
+- `site` is `pore`, `funnel` or `unconstrained`, one row per variant per ligand per site, so the
+  selectivity contrasts are computed within a site and never across two. The hypothesis is that the
+  funnel steers what the pore then admits, so a variant that binds the funnel well while failing at
+  the constriction is a real result to report, not an inconsistency to reconcile.
+- `unconstrained` is its own tier in the compute budget rather than a ligand added to the pore
+  tiers: it needs far more sampling per variant, so folding it in would silently multiply the cost
+  of every tier.
 
 - [ ] **Step 1: Write the failing tests**
 
