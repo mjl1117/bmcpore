@@ -118,9 +118,18 @@ def test_a_protocol_with_no_trials_is_refused_rather_than_scoring_nothing():
         variants._trial_seeds(dataclasses.replace(PROTOCOL, n_trials=0))
 
 
-def test_an_amino_acid_that_is_not_canonical_is_refused():
+# "" and "AC" are substrings of the 20-letter string and once passed the guard.
+@pytest.mark.parametrize("bad", ["X", "", "AC", "QQ", "a1"])
+def test_an_amino_acid_that_is_not_canonical_is_refused(bad):
     with pytest.raises(ValueError, match="canonical"):
-        score_variant(object(), 40, "X", CHAINS, PROTOCOL)
+        score_variant(object(), 40, bad, CHAINS, PROTOCOL)
+
+
+def test_a_lower_case_single_letter_is_accepted_past_the_guard(monkeypatch):
+    # the valid single letter must get through the guard (it then needs a session, which we stop here)
+    monkeypatch.setattr(variants, "init_session", lambda p: (_ for _ in ()).throw(RuntimeError("past guard")))
+    with pytest.raises(RuntimeError, match="past guard"):
+        score_variant(object(), 40, "q", CHAINS, PROTOCOL)
 
 
 class _NumberedPose:

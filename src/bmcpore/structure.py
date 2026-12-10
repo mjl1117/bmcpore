@@ -34,6 +34,7 @@ import requests
 
 from bmcpore import __version__
 from bmcpore.config import BackMutationCfg
+from bmcpore.conservation import STANDARD_AAS
 from bmcpore.numbering import is_blank_icode
 from bmcpore.rosetta.protocol import ScoreProtocol
 from bmcpore.rosetta.variants import CANONICAL_AAS, find_equivalent_residues, score_variant
@@ -331,7 +332,7 @@ def _check_back_mutations(pose, mutations: Sequence[BackMutationCfg], chains: Se
     if repeated:
         raise ValueError(f"back_mutations lists position(s) {', '.join(map(str, repeated))} more than once")
     for m in mutations:
-        if m.to_aa.upper() not in CANONICAL_AAS or m.from_aa.upper() not in CANONICAL_AAS:
+        if m.to_aa.upper() not in STANDARD_AAS or m.from_aa.upper() not in STANDARD_AAS:
             raise ValueError(
                 f"back-mutation at {m.position}: {m.from_aa!r} -> {m.to_aa!r}; both must be one canonical "
                 f"one-letter code from {CANONICAL_AAS}"

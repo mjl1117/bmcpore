@@ -464,7 +464,12 @@ def test_a_position_listed_twice_is_refused(monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("m", [BackMutationCfg(25, "A", "X"), BackMutationCfg(25, "B", "K")])
+# "" and "AC" are substrings of the 20-letter string and once passed the guard.
+@pytest.mark.parametrize("m", [
+    BackMutationCfg(25, "A", "X"), BackMutationCfg(25, "B", "K"),
+    BackMutationCfg(25, "A", ""), BackMutationCfg(25, "A", "AC"),
+    BackMutationCfg(25, "", "K"), BackMutationCfg(25, "AC", "K"),
+])
 def test_a_non_canonical_amino_acid_is_refused_before_anything_changes(monkeypatch, m):
     calls = []
     monkeypatch.setattr(structure, "score_variant", _recorder(calls))

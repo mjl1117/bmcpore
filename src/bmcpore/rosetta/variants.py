@@ -340,7 +340,7 @@ def score_variant(
     is the caller's to keep, mutate or assign from, and ``apply_back_mutations`` relies on that.
     """
     aa = target_aa.upper()
-    if aa not in CANONICAL_AAS:
+    if aa not in STANDARD_AAS:  # the list: per-residue membership, never a substring of a string
         raise ValueError(
             f"target_aa must be one canonical one-letter code from {CANONICAL_AAS}; got "
             f"{target_aa!r}"
