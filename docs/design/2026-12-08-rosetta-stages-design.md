@@ -533,9 +533,23 @@ docking:
       positions: selected_minus_pore
       ligands: [12PD]
       n_trajectories: 25
-    promote:
-      enabled: true
+    wide:                        # the unconstrained search, its own tier
+      positions: pore
+      site: unconstrained
+      ligands: [12PD]
+      n_trajectories: 500
+    promote: true
 ```
+
+Two keys there are worth pausing on. `promote` is a plain boolean, not a nested block — an earlier
+draft of this document showed `promote: {enabled: true}`, which the schema never accepted. And
+`site` is what makes a second tier at the *same positions* legal: tier ownership is keyed on
+`(position, site)` rather than on position alone, so `wide` may claim the pore residues that
+`primary` already claims because it asks a different question of them. Two tiers at the same
+position *and* the same site are still refused, which is the check that catches a genuine
+double-claim. Without the site in that key the three modes could not run in one campaign at all,
+and `wide`'s whole point — far more sampling, because nothing restrains the ligand — would have had
+to collapse into `primary`'s budget.
 
 Approximate cost for the pore scope: 30,000 trajectories primary + 0 screen = 30,000. (With the
 withdrawn 42-position scope it would have been ~12,000 + ~19,000 ≈ 31,000 against 252,000 for a
