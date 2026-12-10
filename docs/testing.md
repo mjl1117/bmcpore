@@ -56,15 +56,15 @@ collect, which is the correct outcome: a green run produced by stubbing Biopytho
 ## What the default run deselects
 
 `pyproject.toml` sets the default `addopts` to
-`-q -m 'not network and not slow and not rosetta'`. Sixty-two tests are deselected:
+`-q -m 'not network and not slow and not rosetta'`. Sixty-four tests are deselected:
 
 | marker | count | what | why it is not in the default run |
 |---|---|---|---|
 | `network` | 11 | five in `tests/test_uniprot.py` and one in `tests/test_stages.py` that query UniProt/UniRef, three in `tests/test_structure.py` that fetch from RCSB, and two in `tests/test_ligands.py` that fetch from PubChem | they need the internet, a UniRef release that still returns what the test expects, RCSB still serving the 3NGK and 5D6V assemblies as six models, and PubChem still holding a 3D record for 1,2-propanediol and none for sodium chloride. A default run must work offline. |
 | `slow` | 1 | `test_stage_02_with_the_shipped_config_reproduces_the_committed_alignment_byte_for_byte` in `tests/test_committed_inputs.py` | runs stage 02 (alignment) with real MUSCLE over all 1,082 homologs (`-align`, about four minutes) and compares the result with the committed alignment byte for byte |
-| `rosetta` | 50 | Sixteen in `tests/test_rosetta_variants.py`: nine run a real packing protocol, and seven need a real pose, packer task or score function without packing anything. Thirty in `tests/test_rosetta_docking.py`, which dock a one-residue ligand into an in-memory cone assembly in all three modes and check that no restraint reaches the reported interface energy, that the restraints the sampling score function does count change where the search ends up, that the unconstrained mode attaches none, that the concave face is read from backbone atoms only, and that the trajectories are independent. Then one in `tests/test_structure.py` and one in `tests/test_stage_06.py`, which revert a crystallised mutation on that same in-memory assembly; one in `tests/test_stage_08.py`, which runs stage 08's real scorer over the 19 substitutions at one position of that assembly; and one in `tests/test_stage_09.py`, which drives the real `dock_variant` through stage 09 on that same assembly. The rest of `tests/test_rosetta_variants.py` — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — and the pure half of `tests/test_rosetta_docking.py` — the measurements, the funnel's geometry, the convergence measure's NaN rule and the trajectory seeds — are pure and run by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take a little over a minute where it is installed. |
+| `rosetta` | 52 | Sixteen in `tests/test_rosetta_variants.py`: nine run a real packing protocol, and seven need a real pose, packer task or score function without packing anything. Thirty-two in `tests/test_rosetta_docking.py`, which dock a one-residue ligand into an in-memory cone assembly in all three modes and check that no restraint reaches the reported interface energy, that an interface the analyzer did not find is reported as no data rather than as its 0.0 sentinel, that the restraints the sampling score function does count change where the search ends up, that the unconstrained mode attaches none, that the concave face is read from backbone atoms only, and that the trajectories are independent. Then one in `tests/test_structure.py` and one in `tests/test_stage_06.py`, which revert a crystallised mutation on that same in-memory assembly; one in `tests/test_stage_08.py`, which runs stage 08's real scorer over the 19 substitutions at one position of that assembly; and one in `tests/test_stage_09.py`, which drives the real `dock_variant` through stage 09 on that same assembly. The rest of `tests/test_rosetta_variants.py` — the ddG rules, which trial is kept, the residue lookup, and the one-function invariant itself — and the pure half of `tests/test_rosetta_docking.py` — the measurements, the funnel's geometry, the convergence measure's NaN rule and the trajectory seeds — are pure and run by default | PyRosetta is licensed and is not shipped with bmcpore, so it is absent on CI and on any machine without the user's own licence from [rosettacommons.org](https://www.rosettacommons.org). Nothing is stubbed in its place: without it these tests do not run at all. They take a little over a minute where it is installed. |
 
-The count at the end of a default run reads `N passed, 62 deselected`.
+The count at the end of a default run reads `N passed, 64 deselected`.
 
 Run them explicitly (a later `-m` overrides the default):
 
@@ -85,14 +85,14 @@ environment fact, not a regression, and nothing in the offline suite stands in f
 
 ## What a green default run looks like
 
-The last line reads `N passed, 62 deselected` (no skips when `muscle` and `clustalo` are on
+The last line reads `N passed, 64 deselected` (no skips when `muscle` and `clustalo` are on
 `PATH`). `N` grows with the suite; the deselected count is the stable part, and
 `tests/test_docs_testing.py` checks it against what pytest actually collects. As dated snapshots:
 commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m network` gave
 `6 passed`. A later snapshot (2026-12-09), once the `rosetta` marker existed, gave
 `692 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`. A third snapshot
-(2026-12-10), with stage 09 in place, gave `1142 passed, 62 deselected`, and
-`pytest -m rosetta` gave `50 passed` in 75 s.
+(2026-12-10), with stage 09 in place, gave `1145 passed, 64 deselected`, and
+`pytest -m rosetta` gave `52 passed` in 80 s.
 
 The `rosetta` tests need no network and no committed structure: the assembly they score is built
 in memory from the PduA sequence, because no PDB file is committed here.

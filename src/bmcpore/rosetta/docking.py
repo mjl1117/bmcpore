@@ -119,12 +119,37 @@ class DockResult:
     the pore axis, ``on_concave_face`` says whether that centroid lies past the ring's mid-plane on
     the concave side, and ``contacts`` counts the protein residues of the ring touching the ligand.
 
-    **When no trajectory produced a number there is no pose to describe, and every placement field
-    says so rather than describing one.** The floats are NaN, as everywhere in this project. The two
-    fields that cannot hold a NaN are ``None``: an ``int`` 0 would read as a measured zero contacts
-    and a ``False`` as a measured convex placement, which is the one reading this project's NaN rule
-    exists to forbid. ``interface_dg`` being NaN is the single test for it; a consumer that reads a
-    placement field without checking that is reading a pose that was never found.
+    **When no trajectory ran there is no pose to describe, and every placement field says so rather
+    than describing one.** The floats are NaN, as everywhere in this project. The two fields that
+    cannot hold a NaN are ``None``: an ``int`` 0 would read as a measured zero contacts and a
+    ``False`` as a measured convex placement, which is the one reading this project's NaN rule exists
+    to forbid.
+
+    **``contacts is None`` is the test for "no pose", not ``interface_dg`` being NaN.** This changed
+    when :func:`interface_dg` stopped returning the analyzer's 0.0 sentinel: a NaN energy now means
+    "this pose has no interface to score", which is a real placement and not a failed run. Those two
+    must not collapse into one signal, because one is a run that produced nothing and the other is a
+    measurement -- a ligand 17 A off the axis is an answer about where an unconstrained search goes.
+    So the three states are read as:
+
+    =====================  ==================  ===============================================
+    ``contacts``           ``interface_dg``    Meaning
+    =====================  ==================  ===============================================
+    ``None``               NaN                 No trajectory ran. No pose. Nothing is described
+    ``0``                  NaN                 A pose, with no protein atom within
+                                               ``_CONTACT_DISTANCE``. It left the protein
+    ``> 0``                NaN                 A pose, atoms inside the geometric cutoff, and
+                                               the analyzer found no interface. The two measures
+                                               disagree; a grazing placement
+    ``>= 0``               a number            A pose with a scored interface. The ordinary case
+    =====================  ==================  ===============================================
+
+    A consumer that reads a placement field must check ``contacts is not None``; one that reads the
+    energy must check ``math.isnan(interface_dg)``. They are no longer the same check.
+    ``trajectories`` is unaffected and still holds every trajectory's energy with failures as NaN,
+    so ``usable_trials`` and ``trial_spread`` answer about the *energies*, which is what they are
+    for: a trajectory with no interface contributed no energy and is correctly not counted in a
+    spread.
     """
 
     interface_dg: float
@@ -544,6 +569,23 @@ def interface_dg(pose, ligand_resnum: int, sfxn) -> float:
     Reads ``pose``: the interface analysis runs on a copy, so neither the pose's coordinates nor its
     restraints are changed here. Stripping them would be this function hiding a caller's mistake,
     and would make the test that pins this identity vacuous.
+
+    **No interface is NaN, not 0.0.** ``InterfaceAnalyzerMover`` returns an interface energy of
+    ``0.0`` when it finds no interface at all, which under this project's rule is "no data" wearing
+    the costume of a measurement. Left as 0.0 it is the worst possible value to leave in: an average
+    or a selectivity contrast folds "the analyzer found nothing" in as the strongest possible
+    non-binding, and the number is plausible, publishable and meaningless. Measured on a real PduA
+    hexamer: funnel mode returned ``0.0`` beside a geometric contact count of 2, so the two measures
+    disagreed and a reader saw "binds weakly" where nothing had been scored.
+
+    **The criterion is the analyzer's own report, never the returned number.** ``no interface`` is
+    ``get_num_interface_residues() == 0`` — what the mover says it found. Testing ``dG == 0.0``
+    instead would be the same guess one layer down, and would erase a genuine measured zero if one
+    ever occurred; an interface of zero residues cannot have been scored, so there is nothing to
+    erase. The two cases are therefore separable at the source, which is the only place they are.
+
+    A NaN here means "this pose has no interface", which is NOT the same as "no pose was found".
+    :class:`DockResult` keeps those apart; see its docstring.
     """
     from pyrosetta.rosetta.protocols.analysis import InterfaceAnalyzerMover  # noqa: PLC0415 - lazy
 
@@ -554,6 +596,8 @@ def interface_dg(pose, ligand_resnum: int, sfxn) -> float:
     analyzer.set_compute_interface_sc(False)
     analyzer.set_compute_interface_delta_hbond_unsat(False)
     analyzer.apply(scored)
+    if analyzer.get_num_interface_residues() == 0:
+        return float("nan")
     return float(analyzer.get_interface_dG())
 
 
@@ -691,6 +735,7 @@ def dock_variant(
         _UNCONSTRAINED_TRANSLATION_FACTOR if mode == "unconstrained" else 1.0
     )
     placements: list[tuple[float, np.ndarray]] = []
+    sampled: list = []
     kept: dict = {}
 
     def one_trajectory(seed):
@@ -700,6 +745,9 @@ def dock_variant(
         _sample(trial, jump, translation, cfg, sampling_sfxn, packer)
         # Before scoring, not after: the restraint biased the search and has no part in the answer.
         strip_constraints(trial)
+        # Recorded before the scoring, because a pose that scores no interface is still a pose, and
+        # where the search left the ligand is the finding in exactly that case.
+        sampled.append(trial)
         dg = interface_dg(trial, ligand_resnum, sampling_sfxn)
         placements.append((dg, _residue_coords(trial, ligand_resnum)))
         # The middle value is what is kept and compared; the third is the fa_rep slot of the shared
@@ -707,8 +755,32 @@ def dock_variant(
         return trial, dg, float("nan")
 
     score = _run_trials(seeds, one_trajectory, lambda best: kept.update(_measure(best, ligand_resnum, cfg, frame)))
-    # No usable trajectory: there is no pose, so nothing is described. None, not 0 and not False,
-    # for the two fields that cannot carry a NaN; see DockResult.
+    if not kept and sampled:
+        # Every trajectory ran and produced a pose, but none produced an interface energy: the
+        # ligand ended up somewhere with nothing to score, which is the funnel ball's solvent part
+        # or an unconstrained search that found no site. The placement IS the result here -- 17 A
+        # off the axis is an answer, and dropping it to describe nothing would lose the only thing
+        # the run established. The energy stays NaN; `kept` only ever holds the placement.
+        #
+        # The FIRST trajectory in seed order, and deliberately not a "best": with no interface
+        # energy anywhere there is nothing to rank by, and inventing a ranking -- nearest the pore,
+        # lowest total pose energy -- would be this function making up a criterion, the second
+        # dominated by the six protein chains rather than the ligand. Seed order is deterministic,
+        # so the choice is reproducible, and `ligand_rmsd` over `placements` already says whether
+        # the trajectories agreed about where the ligand went.
+        kept.update(_measure(sampled[0], ligand_resnum, cfg, frame))
+    # No trajectory ran at all: there is no pose, so nothing is described. None, not 0 and not
+    # False, for the two fields that cannot carry a NaN; see DockResult.
+    #
+    # RETIRED IN PLACE, not a live path. `trajectory_seeds` refuses a count below 1, and a
+    # trajectory that runs always leaves a pose in `sampled`, so after the branch above `kept` is
+    # never empty and this fallback is unreachable through `dock_variant`. It was already
+    # unreachable before `interface_dg` learned to return NaN -- the analyzer's 0.0 meant no
+    # trajectory ever reported "no number" -- and only a monkeypatched `interface_dg` ever reached
+    # it. It is kept rather than deleted because the no-pose state is part of DockResult's declared
+    # contract and the two Optional fields exist for it; a caller constructing a DockResult by hand,
+    # as the tests do, still has that state to represent. Written down here so it does not read as a
+    # path that can still fire.
     no_data = {"min_distance_to_pore": float("nan"), "distance_from_axis": float("nan"),
                "on_concave_face": None, "contacts": None}
     return DockResult(

@@ -28,10 +28,19 @@ The funnel restraint is a ball, and a ball is the wrong shape for a funnel: at l
 
 | `site` | `contacts` | `interface_dg` | What it means |
 |---|---|---|---|
-| `funnel` | `0` | `0.0` | **The ligand left the protein** — it is in the solvent part of the restraint ball. A property of the restraint's geometry, not a measurement of the variant, and not evidence that the variant does not bind |
-| any | `> 0` | non-zero | The ligand is on the protein and the energy is a result about the variant, however weak |
-| any | `> 0` | **exactly `0.0`** | **The two measures disagree, and the energy is a sentinel.** `contacts` is a 4.5 Å geometric test; `interface_dg` comes from `InterfaceAnalyzerMover`, which returns `0.0` when it finds *no* interface. Measured on wild-type 3NGK with 12PD in funnel mode: 2 contacts, `interface_dg` exactly 0.0. The stage counts these rows (`meta["n_contacts_without_interface"]`) and logs a warning; it does not rewrite them, because telling a sentinel from a genuine measured zero belongs in `interface_dg`, not here. Do not average such a value with real energies, and treat any selectivity contrast built from one as inheriting the disagreement |
-| any | empty | empty | No trajectory produced a number, so there is no pose to describe. Not `0`, and not `False` for `on_concave_face` |
+| `funnel` | `0` | empty | **The ligand left the protein** — it is in the solvent part of the restraint ball. A property of the restraint's geometry, not a measurement of the variant, and not evidence that the variant does not bind. The placement fields still describe where it went, because that is the result in this case |
+| any | `> 0` | a number | The ligand is on the protein and the energy is a result about the variant, however weak. The ordinary row |
+| any | `> 0` | empty | **The two measures disagree: a grazing placement.** `contacts` is a 4.5 Å geometric test, while `InterfaceAnalyzerMover` found no interface to score. Measured on wild-type 3NGK with 12PD in funnel mode: 2 contacts and no interface. The stage counts these rows (`meta["n_contacts_without_interface"]`) and logs a warning — not to guard a misreading, which the empty field now does, but to audit the restraint: a high count means the restraint is putting ligands somewhere grazing |
+| any | empty | empty | No trajectory produced a pose, so there is nothing to describe. Not `0`, and not `False` for `on_concave_face`. Unreachable through `dock_variant`, which always runs at least one trajectory; it stays here because it is `DockResult`'s declared state |
+
+`contacts`, not the energy, is what separates these: an empty `interface_dg` appears in three of the
+four rows. **An empty `interface_dg` is never a measured zero.** `InterfaceAnalyzerMover` returns
+`0.0` when it finds no interface, and `bmcpore.rosetta.docking.interface_dg` used to pass that
+through; it now returns NaN instead, decided on the analyzer's own `get_num_interface_residues()`
+report and never on the returned number. The old `0.0` was the worst possible value to leave in: an
+average or a selectivity contrast folded "the analyzer found nothing" in as the strongest possible
+non-binding. Fixing it at the source needed no arithmetic change in the stage — NaN propagates
+through the subtraction, so `docking_selectivity.csv` now leaves such a contrast empty by itself.
 
 A measured example, so the table is not only a description. Wild-type 3NGK prepared by stage 06, 12PD
 from stage 07, all three modes at **2 trajectories and 50 MC cycles** — a spot check, not a
@@ -40,8 +49,8 @@ production row (author's run):
 | `site` | `interface_dg` | `contacts` | r from axis | `on_concave_face` |
 |---|---|---|---|---|
 | `pore` | −4.2939 | 6 | 1.166 Å | `False` |
-| `funnel` | 0.0 | 2 | 6.261 Å | `True` |
-| `unconstrained` | 0.0 | 0 | 17.462 Å | `False` |
+| `funnel` | none found | 2 | 6.261 Å | `True` |
+| `unconstrained` | none found | 0 | 17.462 Å | `False` |
 
 Pore mode binds on the real hexamer. Worth stating because the only `rosetta`-marked docking run in
 the test suite is on a synthetic cone fixture where the ligand drifts off the protein — that is the

@@ -81,7 +81,8 @@ class FakeDock:
         self.n_failed = 0            # leading trajectories that produced no number
         self.all_failed = set()      # (position, mut_aa, ligand) with no usable trajectory at all
         self.zero = set()            # (position, mut_aa, ligand) whose energy is a measured 0.0
-        self.sentinel = set()        # (position, mut_aa, ligand) with real contacts and dg 0.0
+        self.no_interface = set()    # (position, mut_aa, ligand) with real contacts and no energy
+        self.left = set()            # (position, mut_aa, ligand) placed but touching nothing
         self.die_after = None
 
     def __call__(self, pose, ligand_resnum, docking_cfg, protocol, n_trajectories, mode):
@@ -97,10 +98,16 @@ class FakeDock:
                               (math.nan,) * n_trajectories)
         if (position, mut, ligand) in self.zero:
             return DockResult(0.0, 0.0, 0.0, True, 0.0, 0, (0.0,) * n_trajectories)
-        if (position, mut, ligand) in self.sentinel:
-            # What InterfaceAnalyzerMover does when it finds no interface, beside a geometric contact
-            # count that did find one: an exact 0.0 energy with a positive contact count.
-            return DockResult(0.0, 3.2, 2.0, True, 0.4, 6, (0.0,) * n_trajectories)
+        if (position, mut, ligand) in self.left:
+            # A pose measured 17 A off the axis touching nothing: the placement is the result and the
+            # energy is NaN. What unconstrained mode gave on the real hexamer.
+            nan = float("nan")
+            return DockResult(nan, 11.3, 17.462, False, 0.4, 0, (nan,) * n_trajectories)
+        if (position, mut, ligand) in self.no_interface:
+            # A pose whose placement is measured but whose analyzer found no interface: NaN energy
+            # beside a positive geometric contact count. The real hexamer's funnel row.
+            nan = float("nan")
+            return DockResult(nan, 3.2, 2.0, True, 0.4, 6, (nan,) * n_trajectories)
         effect = self.effect.get(position, 0.01 * position)
         dg = -10.0 - 0.1 * LIGANDS.index(ligand) - effect
         step = self.step.get((position, mut), 0.1)
@@ -634,27 +641,56 @@ def test_the_guard_is_pure_and_lets_a_single_measurement_through():
 # Contacts without an interface: the two measures disagreeing
 # --------------------------------------------------------------------------------------------
 
-def test_contacts_with_an_interface_energy_of_exactly_zero_are_counted_and_warned_about(world, caplog):
-    """`InterfaceAnalyzerMover` returns 0.0 when it finds no interface, so that 0.0 is a sentinel.
+def test_contacts_with_no_interface_energy_at_all_are_counted_and_warned_about(world, caplog):
+    """`interface_dg` now returns NaN when the analyzer finds no interface, so the column is empty.
 
-    Measured on wild-type 3NGK: funnel mode gave contacts = 2 with `interface_dg` exactly 0.0
-    (author's run, 2 trajectories). The fake reproduces the shape: a row with real contacts whose
-    energy is an exact zero.
+    Measured on wild-type 3NGK: funnel mode gave contacts = 2 and no interface (author's run, 2
+    trajectories). The fake reproduces the shape: a row with real contacts and no energy.
     """
-    world.dock.zero = {(6, "W", "PRP")}        # contacts 0 and dg 0.0 -- the ligand left
-    world.dock.sentinel = {(6, "A", "PRA")}    # contacts 6 and dg 0.0 -- the measures disagree
+    world.dock.left = {(6, "W", "PRP")}          # contacts 0, no energy -- the ligand left
+    world.dock.no_interface = {(6, "A", "PRA")}  # contacts 6, no energy -- the measures disagree
     with caplog.at_level("WARNING"):
         result = world.run()
     assert result.meta["n_contacts_without_interface"] == 1
-    assert "sentinel" in caplog.text and "G6A" in caplog.text.replace(" ", "")
+    assert "no interface" in caplog.text and "G6A" in caplog.text.replace(" ", "")
 
     # Distinguishable from the table alone, which is the documented reading rule.
     df = table(world)
-    disagreeing = df.query("contacts > 0 and interface_dg == 0.0")
+    disagreeing = df[(df["contacts"] > 0) & df["interface_dg"].isna()]
     assert list(zip(disagreeing["residue_num"], disagreeing["mut_aa"], disagreeing["ligand"])) == [
         (6, "A", "PRA")]
     # and the row the ligand left is NOT counted: zero contacts is the first state, not the third
-    assert not df.query("contacts == 0 and interface_dg == 0.0").empty
+    assert not df[(df["contacts"] == 0) & df["interface_dg"].isna()].empty
+
+
+def test_a_wild_type_that_scored_no_interface_refuses_promotion_and_says_so(world):
+    """The third consumer. Promotion compares a variant to the wild type; with no baseline there is
+    no comparison, so the position must not promote on an effect measured against nothing.
+
+    The old 0.0 sentinel let it: the effect was computed against a wild type that was never scored,
+    and the position promoted on the variant's own energy. The evidence stays in meta so this does
+    not look like promotion simply being switched off.
+    """
+    world.dock.no_interface = {(s09.WILDTYPE_POSITION, s09.WILDTYPE_MUT, "12PD")}
+    world.dock.effect = {SCREEN: 5.0}          # an effect that would promote against a real baseline
+    result = world.run()
+    decision = result.meta["promotion"][s09.promotion_key(SCREEN, "pore")]
+    assert decision["promoted"] is False and decision["would_promote"] is False
+    assert decision["wild_type_interface_dg"]["12PD"] is None
+    assert result.meta["n_promoted_rows"] == 0
+
+
+def test_a_contrast_built_on_a_row_with_no_interface_is_empty_rather_than_fabricated(world):
+    """The defect the source fix closes: the old 0.0 sentinel made this contrast a real number.
+
+    12PD scores, PRA does not. `d_12pd_minus_pra` must be empty -- no data -- and not 12PD's own
+    energy, which is what subtracting a sentinel zero produced.
+    """
+    world.dock.no_interface = {(3, "A", "PRA")}
+    world.run()
+    row = selectivity(world).query("residue_num == 3 and mut_aa == 'A' and tier == 'primary'").iloc[0]
+    assert pd.isna(row["d_12pd_minus_pra"])
+    assert pd.notna(row["d_12pd_minus_prp"])       # the other contrast is untouched
 
 
 def test_a_clean_run_reports_no_disagreement_and_logs_nothing(world, caplog):
@@ -670,11 +706,13 @@ def test_the_three_states_are_told_apart_by_the_pair_of_columns():
         return {"residue_num": 3, "ref_aa": "S", "mut_aa": "A", "ligand": "12PD", "site": "funnel",
                 "contacts": contacts, "interface_dg": dg}
 
-    left = row("0", "0.0")                 # the ligand left the protein
+    left = row("0", "")                    # the ligand left the protein
     weak = row("6", "-0.0001")             # on the protein, genuinely weak
-    sentinel = row("2", "0.0")             # the two measures disagree
-    nothing = row("", "")                  # no trajectory produced a number
-    assert s09.contacts_without_interface([left, weak, sentinel, nothing]) == [sentinel]
+    measured_zero = row("6", "0.0")        # a real measured 0.0 is NOT a disagreement any more
+    grazing = row("2", "")                 # the two measures disagree
+    nothing = row("", "")                  # no trajectory produced a pose
+    assert s09.contacts_without_interface(
+        [left, weak, measured_zero, grazing, nothing]) == [grazing]
 
 
 def test_editing_the_aperture_table_reruns_the_stage(world):

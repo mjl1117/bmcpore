@@ -17,8 +17,8 @@ production result — a production row is 100 trajectories and these numbers wou
 ``site``         ``interface_dg``  contacts  r from axis   ``on_concave_face``
 ===============  ==============  ========  ==============  =================
 ``pore``             -4.2939          6        1.166 Å          False
-``funnel``            0.0             2        6.261 Å          True
-``unconstrained``     0.0             0       17.462 Å          False
+``funnel``          none found         2        6.261 Å          True
+``unconstrained``   none found         0       17.462 Å          False
 ===============  ==============  ========  ==============  =================
 
 Three things to read off it. Pore mode **binds** on the real structure, which is worth saying because
@@ -26,7 +26,9 @@ the only ``rosetta``-marked docking run in the test suite is on a synthetic cone
 ligand drifts off the protein -- that is the fixture having no real binding site, not the protocol.
 The unconstrained row is the first state below: no restraint, the ligand 17 Å out, nothing touched.
 And the funnel row is the **third** state, contacts without an interface, which is why that state is
-documented below at all.
+documented below at all. "None found" is the analyzer reporting no interface; both of those rows
+returned a literal ``0.0`` when the run was made, and that sentinel is what
+:func:`bmcpore.rosetta.docking.interface_dg` was since changed to report as NaN.
 
 The prepared assembly's own pore aperture, over the 37-41 lining of all six chains, is 9.0143 Å
 (same run); it is the first row of ``docking_geometry.csv``.
@@ -106,51 +108,55 @@ PduJ is bulk solvent above the shell** (floors, not the figures themselves; see
 :func:`bmcpore.rosetta.docking.funnel_ball`). A ligand that drifts up there touches no protein,
 scores no interface, and reads exactly like a genuine non-binder. So, in this table:
 
-* ``contacts == 0``, ``interface_dg == 0.0`` — **the ligand left the protein.** In the funnel mode it
-  is in the solvent part of the restraint ball. This is a property of the restraint's geometry, not a
-  measurement of the variant, and must not be read as "this variant does not bind".
-* ``contacts > 0``, ``interface_dg`` non-zero — the ligand is on the protein and the energy is a
-  result about the variant, however weak.
-* ``contacts > 0``, ``interface_dg`` **exactly 0.0** — **the two measures disagree, and the energy is
-  a sentinel rather than a measurement.** See below; the stage counts these rows and warns.
-* ``contacts`` **empty** (NaN) — no trajectory produced a number, so there is no pose to describe.
-  Not ``0``.
+* ``contacts == 0``, ``interface_dg`` **empty** — **the ligand left the protein.** In the funnel mode
+  it is in the solvent part of the restraint ball. This is a property of the restraint's geometry, not
+  a measurement of the variant, and must not be read as "this variant does not bind".
+* ``contacts > 0``, ``interface_dg`` a number — the ligand is on the protein and the energy is a
+  result about the variant, however weak. The ordinary row.
+* ``contacts > 0``, ``interface_dg`` **empty** — **the two measures disagree: a grazing placement.**
+  See below; the stage counts these rows and warns.
+* ``contacts`` **empty** — no trajectory produced a pose at all, so there is nothing to describe. Not
+  ``0``. Unreachable through ``dock_variant`` today, which always runs at least one trajectory; it
+  stays in the table because it is ``DockResult``'s declared state.
+
+Note that ``contacts``, not the energy, is what separates those: an empty ``interface_dg`` appears in
+three of the four rows.
 
 The third state: contacts without an interface
 ----------------------------------------------
 ``contacts`` and ``interface_dg`` answer to different criteria, and on a real hexamer they disagree.
 ``count_contacts`` is a geometric test — any heavy-atom pair within
 ``bmcpore.rosetta.docking._CONTACT_DISTANCE`` (4.5 Å). ``interface_dg`` comes from
-``InterfaceAnalyzerMover``, which returns **0.0 when it finds no interface at all**. So a pose can
-have two residues inside the contact cutoff and no interface energy, and a reader taking the table at
-face value sees "binds, very weakly" where the analyzer in fact found nothing to score.
+``InterfaceAnalyzerMover``, which can find **no interface at all** on such a pose. So a pose can have
+two residues inside the contact cutoff and no interface energy.
 
-Measured, not hypothetical: on wild-type 3NGK with 12PD, funnel mode returned ``contacts = 2`` with
-``interface_dg`` exactly 0.0, the ligand 6.26 Å off the axis and on the concave face (author's run; a
-2-trajectory spot check at 50 MC cycles, not a production result).
+Measured, not hypothetical: on wild-type 3NGK with 12PD, funnel mode found ``contacts = 2`` and no
+interface, the ligand 6.26 Å off the axis and on the concave face (author's run; a 2-trajectory spot
+check at 50 MC cycles, not a production result).
 
-**It is already distinguishable from the two columns, and that is the reading rule:** ``contacts > 0``
-together with ``interface_dg`` exactly 0.0 is the signature. A genuinely measured interface energy of
-0.0 REU alongside real contacts does not occur in floating point — the term sum would have to cancel
-to the last bit — so the exact zero is the mover's sentinel.
+**The sentinel is gone, fixed where it was produced.** ``InterfaceAnalyzerMover`` returns ``0.0``
+when it finds no interface, and :func:`bmcpore.rosetta.docking.interface_dg` used to pass that
+through. It now returns NaN instead, decided on the analyzer's own
+``get_num_interface_residues()`` report and never on the returned number, so the energy column is
+empty here rather than an exact 0.0. That matters beyond presentation: the old 0.0 was the worst
+possible value to leave in, since a selectivity contrast or an average folded "the analyzer found
+nothing" in as the strongest possible non-binding, and ``docking_selectivity.csv`` fabricated a
+contrast from it. Both now correctly report no data, with no arithmetic in this stage changed — NaN
+propagates through the subtraction on its own.
 
-**The stage flags such rows and does not alter them.** ``StageResult.meta`` carries
+**The stage still counts the disagreement, with a changed job.** ``StageResult.meta`` carries
 ``n_contacts_without_interface`` and the stage logs a warning naming the count.
 
-* Why flag rather than refuse: it is an expected outcome of a grazing placement and of the mover's own
-  interface definition, and the funnel mode — whose restraint ball is partly solvent by construction —
-  would be unrunnable if it were fatal. The row is a real observation about where the ligand ended up.
-* Why flag rather than stay silent: the 0.0 is a sentinel, so a reader averaging ΔG across variants, or
-  reading a selectivity contrast built from one, would be folding "no interface found" into real
-  energies as though it were the strongest possible non-binding. A contrast in
-  ``docking_selectivity.csv`` that involves such a row inherits the disagreement, and nothing here
-  rewrites it: the arithmetic takes the column at face value, as the column's own documentation says.
-* Why this stage does not turn the sentinel into NaN, which is what the project's NaN rule would
-  otherwise demand: it cannot tell the two apart without re-deciding
-  :func:`bmcpore.rosetta.docking.interface_dg`'s contract from the outside, and a blanket rewrite
-  would also erase a genuine measured 0.0 if one ever occurred. The fix belongs in ``interface_dg``,
-  which would have to return NaN when the mover reports no interface and 0.0 only when it scored one.
-  That is a change to a module with its own tested contract and is **recommended, not taken here**.
+* What it no longer does: guard a misreading. The empty field does that, at the source.
+* What it still does: audit the restraint. Atoms inside the geometric cutoff with no interface to
+  score means the restraint put the ligand somewhere grazing — a fact about the restraint's geometry,
+  not about the variant, and nothing else in the output says it. A funnel campaign with a high count
+  has a restraint problem. Since the funnel ball is partly solvent by construction, that is expected
+  often enough to be worth measuring and far too often to be fatal.
+* Why the counter is still reachable: its condition moved from "an exact 0.0" to "no energy at all"
+  beside a positive contact count, which is precisely the state the real hexamer produced. A counter
+  that can no longer fire is worse than no counter, so it was re-aimed rather than left pointing at a
+  value that no longer occurs.
 
 NaN, 0.0, and the two fields that cannot hold a NaN
 ---------------------------------------------------
@@ -669,16 +675,28 @@ def contacts_without_interface(rows: list[dict]) -> list[dict]:
     """The rows whose two measures disagree: real contacts and an interface energy of exactly 0.0.
 
     ``count_contacts`` is a 4.5 Å geometric test; ``interface_dg`` comes from
-    ``InterfaceAnalyzerMover``, which returns 0.0 when it finds no interface. An exact 0.0 beside a
-    positive contact count is therefore the mover's sentinel and not a measurement — a term sum does
-    not cancel to the last bit. Reported, never rewritten; see the module docstring for why.
+    ``InterfaceAnalyzerMover``, which reports no interface at all. Atoms inside the cutoff with no
+    interface to score is a grazing placement, and counting them is how the funnel ball's geometry
+    gets audited over a campaign.
+
+    **Kept, with a changed job, and not redundant.** It was first written to guard a *misreading*:
+    the analyzer's 0.0 sentinel read as "binds very weakly". That misreading is now impossible —
+    :func:`bmcpore.rosetta.docking.interface_dg` returns NaN, which this table writes as an empty
+    field, so no reader can average it into real energies and no contrast can be built from it. What
+    survives is the diagnostic: the two measures disagreeing says the restraint put the ligand
+    somewhere grazing, which is a fact about the restraint and not about the variant. A funnel
+    campaign whose count is high has a restraint problem, and nothing else in the output says so.
+    So the condition moved from "an exact 0.0" to "no energy at all" rather than being retired; it
+    still fires on exactly the real case it was built from.
     """
     out = []
     for row in rows:
         contacts = row["contacts"]
+        # An empty `contacts` would be a run that produced no pose, which is not a disagreement
+        # between two measures: there is nothing to disagree about.
         if contacts == "" or int(contacts) <= 0:
             continue
-        if row["interface_dg"] != "" and _float(row["interface_dg"]) == 0.0:
+        if row["interface_dg"] == "":
             out.append(row)
     return out
 

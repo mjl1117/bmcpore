@@ -31,6 +31,7 @@ from bmcpore.rosetta.docking import (
     count_contacts,
     dock_variant,
     funnel_ball,
+    DockResult,
     interface_dg,
     min_pair_distance,
     placement_rmsd,
@@ -500,6 +501,82 @@ def test_interface_energy_is_identical_with_and_without_the_constraints_attached
 
 
 @pytest.mark.rosetta
+def test_no_interface_is_nan_and_the_criterion_is_the_analyzers_own_report(touching, pose, lig, sf):
+    """`InterfaceAnalyzerMover` returns 0.0 when it finds no interface, which is no data in disguise.
+
+    The criterion has to be what the mover reports it found, never the number it returned: testing
+    `dG == 0.0` would be the same guess one layer down and would erase a genuine measured zero. So
+    this test asserts the report and the returned value together, on two poses that differ only in
+    where the ligand sits -- `touching` slid against the pore, `pose` left at the ring's centre.
+    """
+    from pyrosetta.rosetta.protocols.analysis import InterfaceAnalyzerMover
+
+    def analyzer_report(p):
+        scored = p.clone()
+        a = InterfaceAnalyzerMover(docking._ligand_jump(scored, lig))
+        a.set_scorefunction(docking._without_constraints(sf))
+        a.set_compute_packstat(False)
+        a.set_compute_interface_sc(False)
+        a.set_compute_interface_delta_hbond_unsat(False)
+        a.apply(scored)
+        return a.get_num_interface_residues(), a.get_interface_dG()
+
+    centred_residues, centred_raw = analyzer_report(pose)
+    assert centred_residues == 0, "the centred ligand must have no interface for this to test it"
+    assert centred_raw == 0.0, "the sentinel this exists to stop returning"
+    assert math.isnan(interface_dg(pose, lig, sf))
+
+    touching_residues, touching_raw = analyzer_report(touching)
+    assert touching_residues > 0
+    assert interface_dg(touching, lig, sf) == pytest.approx(touching_raw)
+    assert not math.isnan(interface_dg(touching, lig, sf))
+
+
+@pytest.mark.rosetta
+def test_a_genuine_measured_zero_on_a_real_interface_is_kept_as_zero(monkeypatch, touching, lig, sf):
+    """The reason the criterion must be the analyzer's report and not `dG == 0.0`.
+
+    An interface of zero residues cannot have been scored, so turning *that* into NaN erases
+    nothing. Turning *any* 0.0 into NaN would erase a real measurement. The two rules agree on every
+    pose this project can build -- a zero-residue interface always scores exactly 0.0 -- so the only
+    way to tell them apart is to hand `interface_dg` an analyzer that reports a real interface and a
+    zero energy, which is what this does. Without this test, `if dG == 0.0` passes everything.
+    """
+    from pyrosetta.rosetta.protocols import analysis
+
+    class ScoredZero:
+        """An analyzer that found an interface and measured it at exactly 0.0."""
+
+        def __init__(self, jump):
+            self.jump = jump
+
+        def set_scorefunction(self, _):
+            pass
+
+        def set_compute_packstat(self, _):
+            pass
+
+        def set_compute_interface_sc(self, _):
+            pass
+
+        def set_compute_interface_delta_hbond_unsat(self, _):
+            pass
+
+        def apply(self, _pose):
+            pass
+
+        def get_num_interface_residues(self):
+            return 3
+
+        def get_interface_dG(self):
+            return 0.0
+
+    monkeypatch.setattr(analysis, "InterfaceAnalyzerMover", ScoredZero)
+    result = interface_dg(touching, lig, sf)
+    assert result == 0.0 and not math.isnan(result)
+
+
+@pytest.mark.rosetta
 def test_a_nonzero_constraint_weight_actually_changes_the_total_score(touching, lig, sf):
     """Proves the restraints were applied at all, so the test above is not vacuous."""
     before = sf(touching)
@@ -881,21 +958,45 @@ def test_the_measured_distances_are_the_kept_poses_own(pose, lig):
 
 
 @pytest.mark.rosetta
-def test_a_run_where_every_trajectory_failed_describes_no_pose(monkeypatch, pose, lig):
-    """NaN is no data, and the two fields that cannot hold a NaN say so with None.
+def test_a_run_where_no_trajectory_scored_an_interface_still_describes_where_the_ligand_went(
+    monkeypatch, pose, lig
+):
+    """A pose that scores no interface is still a pose, and its placement is the result.
 
-    0 contacts and False for the face would each read as a measurement — a ligand touching nothing,
-    on the convex side — of a pose that was never found. ``interface_dg`` being NaN is the one test a
-    consumer makes, so it is asserted here beside them.
+    This is the case `interface_dg` returning NaN now means: the funnel ball's solvent part, or an
+    unconstrained search that found no site. 17 A off the axis is an answer about where the search
+    goes, and describing nothing instead would throw away the only thing the run established.
+
+    So the energy is NaN and the placement is NOT. That is the distinction `DockResult` now draws,
+    and the reason `contacts is None` and not a NaN energy is the test for "no pose".
     """
     monkeypatch.setattr(docking, "interface_dg", lambda *args, **kwargs: float("nan"))
     result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
     assert math.isnan(result.interface_dg)
-    assert result.contacts is None and result.contacts != 0
-    assert result.on_concave_face is None and result.on_concave_face is not False
-    assert math.isnan(result.min_distance_to_pore) and math.isnan(result.distance_from_axis)
-    assert math.isnan(result.ligand_rmsd)
     assert len(result.trajectories) == 2 and all(math.isnan(t) for t in result.trajectories)
+    # The placement is measured, which is what separates this from a run that produced no pose.
+    assert result.contacts is not None and isinstance(result.contacts, int)
+    assert result.on_concave_face is not None
+    assert not math.isnan(result.min_distance_to_pore)
+    assert not math.isnan(result.distance_from_axis)
+
+
+def test_the_no_pose_state_is_contacts_none_and_not_a_nan_energy():
+    """Pure, and the contract a consumer reads. The two signals are no longer the same check.
+
+    0 contacts and False for the face would each read as a measurement — a ligand touching nothing,
+    on the convex side — of a pose that was never found, which is the reading this project's NaN
+    rule forbids. A NaN energy no longer implies it: `interface_dg` returns NaN for a real pose with
+    nothing to score.
+    """
+    no_pose = DockResult(float("nan"), float("nan"), float("nan"), None, float("nan"), None, ())
+    touched_nothing = DockResult(float("nan"), 11.3, 17.462, False, 0.4, 0, (float("nan"),))
+
+    assert no_pose.contacts is None and no_pose.on_concave_face is None
+    assert touched_nothing.contacts == 0 and touched_nothing.on_concave_face is False
+    # Both have a NaN energy, so the energy cannot be what tells them apart.
+    assert math.isnan(no_pose.interface_dg) and math.isnan(touched_nothing.interface_dg)
+    assert (no_pose.contacts is None) is not (touched_nothing.contacts is None)
 
 
 @pytest.mark.rosetta
