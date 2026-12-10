@@ -1,0 +1,725 @@
+"""Stage 09: the tiered saturation docking, and the ligand selectivity contrasts.
+
+Outputs: ``docking.csv`` (one row per variant per ligand per site) and ``docking_selectivity.csv``
+(the within-site pairwise contrasts).
+
+This is the stage the project's claim rests on. Stage 06 prepares the assembly, 07 builds the
+ligands, 08 scans ddG and caches a relaxed pose per variant; here each of those poses gets a ligand
+docked into it and the three metabolites are compared against each other.
+
+Where the plan comes from
+-------------------------
+``selected`` is read off **stage 08's table for the configured scope**, not off stage 04. Stage 04
+selects positions by a quantile (42 of 94 on PduA); stage 08 scans a scope (``selected`` = the five
+pore residues). Taking ``selected`` from stage 04 would refill the screen tier with positions that
+have no ddG row at all, and the promotion rule would then compare a screened position against
+nothing. So the positions here are exactly the ones stage 08 has data for, and the stage **refuses
+to run** when ``ddg_scan_<scope>.csv`` is absent rather than docking an empty plan: the output's
+name is a template, so the scope asked for has to be the scope on disk.
+
+A clash-dominated variant is not docked. Stage 08 reports those rows rather than dropping them
+(they are the most destabilising substitutions), but docking a pose dominated by its own repulsion
+measures the clash, not the ligand. Such a variant is **absent** from this table. So is a variant
+stage 08 could not score at all, which has no cached pose to dock. Neither is a zero row: 0.0 is a
+measured zero here (a ligand genuinely touching a pore atom is a real 0.0 distance), so a row that
+exists always describes work that was done.
+
+Tiers, depth and sites
+----------------------
+``assign_tiers`` turns ``docking.tiers`` into one work order per tier, which is where the compute
+budget lives (design 9). The ``primary`` tier is the full-depth one and is the target of a
+promotion; every other tier is a screen. Under the shipped configs ``screen`` is
+``selected_minus_pore``, and because stage 08's ``selected`` scope is the pore alone that resolves
+to **nothing**. An empty tier is a legitimate, expected state, not an error, and the scope is not
+widened to fill it.
+
+``site`` is the question a row asked: ``pore``, ``funnel`` or ``unconstrained``. The sites a tier
+docks at come from :func:`tier_sites`, which today returns ``[cfg.docking.mode]`` for every tier,
+because ``TierCfg`` has no field with which a tier could say otherwise. That is what makes
+``docking.mode`` do something: before this stage existed nothing read it, and a config key that
+changes nothing is a trap. A regime switches the question by setting one key. Running two sites in
+one campaign needs a per-tier field, which is noted in the report rather than invented here, and
+would also need ``assign_tiers`` to stop refusing two tiers over the same positions.
+
+Promotion
+---------
+``docking.promote`` is honoured and, like ``mode``, had no reader before this stage. When it is on
+and a screen tier has positions, the wild-type assembly is docked once per screen ligand at the
+screen's own depth (comparing a 25-trajectory variant against a 100-trajectory wild type would be
+comparing two sampling depths), and :func:`bmcpore.scan.should_promote` is asked per position
+against **that position's own measured spread**: the largest per-variant trial spread at the
+position, which is a within-variant noise estimate and conservative. Pooling trajectories across
+variants would mix between-variant signal into the noise floor. A position promotes if any of the
+screen's ligands promotes it; its variants are then redocked at the primary tier's depth with every
+ligand, as rows carrying ``tier = "primary"`` and ``promoted = True``. The screen rows that earned
+the promotion stay in the table at their own depth with ``promoted = False``: ``promoted`` is a
+property of the row's provenance (this row exists because of a promotion), not a flag smeared over
+every row of a promoted position. The positions promoted are ``df.loc[df.promoted, "residue_num"]``.
+
+**A degenerate spread does not promote.** ``spread_is_degenerate`` was advisory: it said whether
+the spread was exactly 0.0 and nothing acted on it. A 0.0 spread means every trajectory of a
+stochastic search agreed exactly, which means the search did not explore, so ``should_promote``
+would promote on any difference at all and the decision would rest on nothing. Promotion is
+therefore refused on a degenerate spread unless ``allow_promotion_on_degenerate_spread=True`` is
+passed; the name says exactly what it permits. Either way ``StageResult.meta["promotion"]`` records
+the spread, whether it was degenerate, and whether the refusal fired.
+
+Contacts, and what a zero-contact funnel row means
+--------------------------------------------------
+``contacts`` is reported for every row and is load-bearing for the funnel mode. The funnel restraint
+is a ball, and a ball is the wrong shape for a funnel: **at least about 15% of it on PduA and 18% on
+PduJ is bulk solvent above the shell** (floors, not the figures themselves; see
+:func:`bmcpore.rosetta.docking.funnel_ball`). A ligand that drifts up there touches no protein,
+scores no interface, and reads exactly like a genuine non-binder. So, in this table:
+
+* ``site == "funnel"``, ``contacts == 0``, ``interface_dg == 0.0`` — **the ligand left the protein.**
+  It is in the solvent part of the restraint ball. This is a failure of the restraint's geometry, not
+  a measurement of the variant, and must not be read as "this variant does not bind".
+* ``site == "funnel"``, ``contacts > 0``, ``interface_dg`` near 0.0 — the ligand is on the protein
+  and the interface is genuinely weak. That is a result about the variant.
+* ``contacts`` **empty** (NaN) — no trajectory produced a number, so there is no pose to describe.
+  Not ``0``.
+
+NaN, 0.0, and the two fields that cannot hold a NaN
+---------------------------------------------------
+NaN is "no data" and is written as an **empty field**, exactly as stage 08 writes it; 0.0 is a
+measured zero and is written ``0.0``. ``DockResult.contacts`` is ``int | None`` and
+``on_concave_face`` is ``bool | None``, ``None`` on an all-failed run because neither type can carry
+a NaN. That distinction is preserved: ``None`` is the empty field, never ``0`` and never ``False``.
+``n_trajectories`` is the number of trajectories that produced a number, not the configured depth —
+the same rule as stage 08's ``n_trials``.
+
+Resumability
+------------
+Every docked row is appended to ``docking.checkpoint.csv`` the moment it is produced
+(:class:`bmcpore.io.RowCheckpoint`, keyed by ``(residue_num, mut_aa, ligand, tier)``), so a killed
+campaign resumes at the next undocked row. The wild-type baseline is checkpointed too, under tier
+``wildtype`` at ``residue_num`` 0 — it belongs to the assembly, not to a position — and is filtered
+out of the table. The sidecar records the protocol, the docking config, the tiers, the mode, the
+scope and the hashes of the structure, the ddG table, the params files and **every cached pose**; a
+checkpoint whose sidecar differs is discarded whole, because resuming it would put two protocols, or
+two sets of relaxed poses, in one table. ``--force`` discards it too.
+
+PyRosetta is licensed and is not shipped with bmcpore. It is imported lazily, inside the two
+functions that need it, so this module imports with no licence present.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from bmcpore.config import RegimeConfig, StageResult
+from bmcpore.io import RowCheckpoint, is_current, write_manifest
+from bmcpore.rosetta.docking import DockResult, dock_variant
+from bmcpore.rosetta.protocol import ScoreProtocol, trial_spread, usable_trials
+from bmcpore.scan import assign_tiers, should_promote, spread_is_degenerate
+from bmcpore.stages import s07_ligand_params as s07
+from bmcpore.stages import s08_ddg_scan as s08
+from bmcpore.stages.common import StageIO, invalidate
+from bmcpore.stages.s06_prepare_structure import OUTPUT as PREPARED
+from bmcpore.stages.s06_prepare_structure import STAGE as PREPARED_STAGE
+
+STAGE = "09_dock_ligands"
+OUTPUT = "docking.csv"
+SELECTIVITY_OUTPUT = "docking_selectivity.csv"
+
+#: The tier a promotion redocks into, and the only tier that is not a screen.
+PRIMARY_TIER = "primary"
+#: The checkpoint-only tier the wild-type baseline is stored under. Never reaches the table.
+WILDTYPE_TIER = "wildtype"
+#: ``residue_num`` of the wild-type baseline: it is the assembly's, not any position's.
+WILDTYPE_POSITION = 0
+
+COLUMNS = [
+    "residue_num", "ref_aa", "mut_aa", "ligand", "site", "tier", "promoted", "interface_dg",
+    "min_distance_to_pore", "distance_from_axis", "on_concave_face", "ligand_rmsd", "contacts",
+    "n_trajectories",
+]
+SELECTIVITY_COLUMNS = [
+    "residue_num", "ref_aa", "mut_aa", "site", "tier", "promoted", "d_12pd_minus_pra",
+    "d_12pd_minus_prp",
+]
+_KEY = ("residue_num", "mut_aa", "ligand", "tier")
+
+#: The checkpoint's fields: the table's, plus the screened trial spread. The spread is resumable
+#: STATE, not output: the promotion rule is gated on it (design 9), so a resumed campaign has to be
+#: able to decide a promotion without redocking the screen, and the brief's table schema has no
+#: column for it. ``_write_table`` writes ``COLUMNS`` and drops the rest.
+_CHECKPOINT_COLUMNS = [*COLUMNS, "trial_spread"]
+
+#: The three ligands the selectivity contrast is about, and the order the differences are taken in.
+#: A regime whose ligands do not include one of these gets an empty (NaN) contrast for it rather than
+#: a contrast against something else.
+CONTRAST_LIGANDS = ("12PD", "PRA", "PRP")
+
+
+class MissingUpstreamOutput(SystemExit):
+    """An upstream stage's output this stage needs is not on disk, so there is nothing to dock.
+
+    ``SystemExit`` rather than ``FileNotFoundError``: the one thing worse than stopping here is
+    carrying on with an empty plan and writing a table that looks like a finished campaign.
+    """
+
+
+@dataclass(frozen=True)
+class DockJob:
+    """One unit of work: one variant, one ligand, one site, at one tier's depth."""
+
+    residue_num: int
+    ref_aa: str
+    mut_aa: str
+    ligand: str
+    site: str
+    tier: str
+    promoted: bool
+    n_trajectories: int
+
+    @property
+    def key(self) -> tuple:
+        return (self.residue_num, self.mut_aa, self.ligand, self.tier)
+
+
+# ── how a value becomes a CSV field ───────────────────────────────────────────────────────────────
+
+def _cell(x: float) -> str:
+    """A float as a CSV field: NaN is the **empty string**, anything else its shortest exact repr.
+
+    The same rule as stage 08's, and for the same reason: "no data" has to look identical in the
+    checkpoint and in the table, and visibly different from a measured ``0.0``.
+    """
+    return "" if math.isnan(x) else repr(float(x))
+
+
+def _optional(x: int | bool | None) -> str:
+    """``None`` as the **empty field**; anything else as itself.
+
+    ``contacts`` and ``on_concave_face`` are the two ``DockResult`` fields that cannot hold a NaN, so
+    an all-failed run reports ``None``. Coercing that to ``0`` or ``False`` would turn "no pose was
+    found" into "zero contacts" and "on the convex side", which is the one reading this project's NaN
+    rule exists to forbid.
+    """
+    return "" if x is None else str(x)
+
+
+def _row(job: DockJob, result: DockResult) -> dict:
+    """One table row, every field a string. Pure."""
+    return {
+        "residue_num": job.residue_num,
+        "ref_aa": job.ref_aa,
+        "mut_aa": job.mut_aa,
+        "ligand": job.ligand,
+        "site": job.site,
+        "tier": job.tier,
+        "promoted": str(job.promoted),
+        "interface_dg": _cell(result.interface_dg),
+        "min_distance_to_pore": _cell(result.min_distance_to_pore),
+        "distance_from_axis": _cell(result.distance_from_axis),
+        "on_concave_face": _optional(result.on_concave_face),
+        "ligand_rmsd": _cell(result.ligand_rmsd),
+        "contacts": _optional(result.contacts),
+        "n_trajectories": len(usable_trials(result.trajectories)),
+        "trial_spread": _cell(trial_spread(result.trajectories)),
+    }
+
+
+def _float(text: str) -> float:
+    """A checkpoint field back as a float; the empty field is NaN, as it was written."""
+    return float("nan") if text == "" else float(text)
+
+
+# ── the plan ──────────────────────────────────────────────────────────────────────────────────────
+
+def tier_sites(cfg: RegimeConfig, tier_name: str) -> list[str]:
+    """The sites ``tier_name`` docks its positions at.
+
+    ``cfg.docking.mode`` is the default for a tier that does not say otherwise, and no tier can say
+    otherwise today: ``TierCfg`` has no site field. So this is where ``docking.mode`` is consumed,
+    and switching the question a whole campaign asks is one config key.
+    """
+    del tier_name  # no per-tier override exists yet; see the module docstring
+    return [cfg.docking.mode]
+
+
+def _ligands_of(cfg: RegimeConfig, tier) -> list[str]:
+    """A tier's ligand names: ``"all"`` is every configured ligand, a list is checked against them."""
+    configured = [lig.name for lig in cfg.ligands]
+    if tier.ligands == "all":
+        return configured
+    unknown = [name for name in tier.ligands if name not in configured]
+    if unknown:
+        raise ValueError(f"{STAGE}: tier ligand(s) {unknown} are not configured ligands {configured}")
+    return list(tier.ligands)
+
+
+def _pose_path(io: StageIO, ref_aa: str, residue_num: int, mut_aa: str) -> Path:
+    return io.out_dir / s08.POSE_DIR / f"{s08.pose_label(ref_aa, residue_num, mut_aa)}.pdb"
+
+
+def _params_path(io: StageIO, ligand: str) -> Path:
+    return io.out_dir / "ligands" / f"{ligand}.params"
+
+
+def _ddg_table(io: StageIO, scope: str) -> pd.DataFrame:
+    """Stage 08's table for ``scope``. Absent is a refusal, never an empty plan."""
+    path = io.out_dir / s08.output_for(scope)
+    if not path.exists():
+        raise MissingUpstreamOutput(
+            f"{STAGE}: {path.name} is missing; run {s08.STAGE} at scope {scope!r} first. "
+            f"Expected at {path}."
+        )
+    df = pd.read_csv(path)
+    for col in ("residue_num", "ref_aa", "mut_aa", "clash_dominated", "dg_variant_reu"):
+        if col not in df.columns:
+            raise ValueError(f"{path}: column {col!r} is missing; re-run {s08.STAGE}")
+    return df
+
+
+def _dockable(io: StageIO, df: pd.DataFrame) -> tuple[list[tuple[int, str, str]], dict]:
+    """The variants that can be docked, and a count of each reason one could not be.
+
+    Dropped: a clash-dominated variant (docking a pose dominated by its own repulsion measures the
+    clash) and a variant stage 08 could not score (no score, no cached pose). Both are **absent**
+    from the table, never a zero row.
+    """
+    clash = df["clash_dominated"].astype(str).str.lower() == "true"
+    unscored = df["dg_variant_reu"].isna()
+    keep = df[~clash & ~unscored]
+    variants = [(int(r.residue_num), str(r.ref_aa), str(r.mut_aa)) for r in keep.itertuples()]
+    absent = {"n_clash_dominated_absent": int(clash.sum()),
+              "n_unscored_absent": int((~clash & unscored).sum())}
+    missing = [v for v in variants if not _pose_path(io, v[1], v[0], v[2]).exists()]
+    if missing:
+        raise FileNotFoundError(
+            f"{STAGE}: stage 08 scored variant(s) {[f'{a}{p}{m}' for p, a, m in missing[:3]]} but their "
+            f"cached poses are not under {io.out_dir / s08.POSE_DIR}; re-run {s08.STAGE}"
+        )
+    return variants, absent
+
+
+def _jobs(cfg: RegimeConfig, variants: list[tuple[int, str, str]], plans: dict) -> list[DockJob]:
+    """Every job the configured tiers call for, before any promotion. Ordered for a readable table."""
+    by_position: dict[int, list[tuple[int, str, str]]] = {}
+    for pos, ref, mut in variants:
+        by_position.setdefault(pos, []).append((pos, ref, mut))
+    jobs: list[DockJob] = []
+    for name, plan in plans.items():
+        ligands = _ligands_of(cfg, cfg.docking.tiers[name])
+        for site in tier_sites(cfg, name):
+            for pos in plan.positions:
+                for _, ref, mut in by_position.get(pos, []):
+                    for ligand in ligands:
+                        jobs.append(DockJob(pos, ref, mut, ligand, site, name, False,
+                                            plan.n_trajectories))
+    return jobs
+
+
+def _screen_tiers(plans: dict) -> list[str]:
+    """The tiers a promotion can lift out of: every tier that is not the primary one, in config order."""
+    return [name for name in plans if name != PRIMARY_TIER]
+
+
+# ── currency ──────────────────────────────────────────────────────────────────────────────────────
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _protocol_dict(protocol: ScoreProtocol) -> dict:
+    return {k: getattr(protocol, k) for k in protocol.__dataclass_fields__}
+
+
+def _docking_dict(cfg: RegimeConfig) -> dict:
+    """The docking config as plain JSON, tiers included, so a changed tier re-runs the stage."""
+    d = cfg.docking
+    plain = {k: getattr(d, k) for k in d.__dataclass_fields__ if k != "tiers"}
+    plain["tiers"] = {name: {k: getattr(t, k) for k in t.__dataclass_fields__}
+                      for name, t in d.tiers.items()}
+    return json.loads(json.dumps(plain))
+
+
+def _inputs(io: StageIO, scope: str, variants: list[tuple[int, str, str]],
+            ligands: list[str]) -> list[Path]:
+    """Everything this stage read: the structure, stage 08's table, the params, and every pose docked.
+
+    The cached poses are **inputs** here, where stage 08 hashes them as outputs: a pose re-relaxed by
+    a later stage-08 run is a different structure, and this stage's table must not be served as fresh
+    against it.
+    """
+    poses = sorted({_pose_path(io, ref, pos, mut) for pos, ref, mut in variants})
+    return [io.out_dir / PREPARED, io.out_dir / s08.output_for(scope),
+            *(_params_path(io, name) for name in ligands), *poses]
+
+
+def _params(cfg: RegimeConfig, scope: str, jobs: list[DockJob], promote_allowed: bool) -> dict:
+    return {
+        "scope": scope,
+        "protocol": _protocol_dict(ScoreProtocol.from_config(cfg)),
+        "docking": _docking_dict(cfg),
+        "equivalent_chains": list(cfg.symmetry.equivalent_chains),
+        "ligands": [lig.name for lig in cfg.ligands],
+        "plan": sorted((j.residue_num, j.mut_aa, j.ligand, j.site, j.tier) for j in jobs),
+        "allow_promotion_on_degenerate_spread": promote_allowed,
+    }
+
+
+def _stale_reason(io: StageIO, params: dict, inputs: list[Path]) -> str | None:
+    """``None`` when both tables, every input and the manifest agree, else why not."""
+    out, sel = io.out_dir / OUTPUT, io.out_dir / SELECTIVITY_OUTPUT
+    if not out.exists() or not sel.exists():
+        return "output missing"
+    if any(not p.exists() for p in inputs):
+        return "an input is missing"
+    if not is_current(out, inputs, params, {}, outputs=[out, sel]):
+        return "an output, an input or the parameters changed"
+    return None
+
+
+# ── the checkpoint ────────────────────────────────────────────────────────────────────────────────
+
+def _checkpoint_path(io: StageIO) -> Path:
+    return io.out_dir / "docking.checkpoint.csv"
+
+
+def _sidecar_path(io: StageIO) -> Path:
+    return io.out_dir / "docking.checkpoint.json"
+
+
+def _discard(io: StageIO) -> None:
+    _checkpoint_path(io).unlink(missing_ok=True)
+    _sidecar_path(io).unlink(missing_ok=True)
+
+
+def _open_checkpoint(io: StageIO, expected: dict) -> RowCheckpoint:
+    """The checkpoint, with one that cannot be resumed already thrown away.
+
+    Resumable only when its sidecar equals what this run would write: the protocol, the docking
+    config and tiers, the mode, the scope, and the hashes of the structure, stage 08's table, every
+    params file and every cached pose. Anything else is discarded whole — a partial reuse would put
+    two protocols, or two sets of relaxed poses, in one table.
+    """
+    ckpt, side = _checkpoint_path(io), _sidecar_path(io)
+    if io.force:
+        _discard(io)
+    elif ckpt.exists():
+        try:
+            same = json.loads(side.read_text(encoding="utf-8")) == expected
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            _discard(io)
+    io.out_dir.mkdir(parents=True, exist_ok=True)
+    if not ckpt.exists():
+        side.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return RowCheckpoint(ckpt, _KEY, _CHECKPOINT_COLUMNS)
+
+
+# ── the thin PyRosetta layer ──────────────────────────────────────────────────────────────────────
+
+def _load_pose(pose_path: Path, params_path: Path, protocol: ScoreProtocol, cfg: RegimeConfig):
+    """``(pose, ligand_resnum)``: a cached relaxed pose with the ligand appended at the ring centre.
+
+    The ligand's residue type comes from stage 07's params file through a nonstandard residue type
+    set, so no Rosetta init option and no session state has to change: ``init_session`` admits one
+    protocol per process and rewriting its options would alter every score in the run.
+
+    The ligand starts at the ring's centroid, on the mid-plane and so on neither face, exactly as the
+    docking fixtures do: a mode that ends with the ligand on the concave face put it there itself.
+    """
+    from bmcpore.rosetta.session import init_session  # noqa: PLC0415
+
+    init_session(protocol)
+    import pyrosetta  # noqa: PLC0415 - lazy: licensed, and absent on a machine with no licence
+    from pyrosetta.rosetta.core.conformation import ResidueFactory  # noqa: PLC0415
+    from pyrosetta.rosetta.core.id import AtomID  # noqa: PLC0415
+    from pyrosetta.rosetta.numeric import xyzVector_double_t  # noqa: PLC0415
+
+    from bmcpore.rosetta.docking import pose_pore_frame  # noqa: PLC0415
+
+    pose = pyrosetta.pose_from_file(str(pose_path))
+    n_protein = pose.total_residue()
+    rts = pyrosetta.generate_nonstandard_residue_set(pose, [str(params_path)])
+    residue = ResidueFactory.create_residue(rts.name_map(params_path.stem))
+    pose.append_residue_by_jump(residue, 1, "", "", True)
+    ligand_resnum = pose.total_residue()
+
+    info = pose.pdb_info()
+    info.chain(ligand_resnum, "X")
+    info.number(ligand_resnum, 1)
+    info.obsolete(False)
+
+    centroid = pose_pore_frame(pose, cfg.docking, ligand_resnum)[0]
+    lig = pose.residue(ligand_resnum)
+    here = sum((lig.xyz(i) for i in range(1, lig.natoms() + 1)), xyzVector_double_t(0.0, 0.0, 0.0))
+    here = [here.x / lig.natoms(), here.y / lig.natoms(), here.z / lig.natoms()]
+    shift = [float(centroid[k]) - here[k] for k in range(3)]
+    for i in range(1, lig.natoms() + 1):
+        v = pose.residue(ligand_resnum).xyz(i)
+        pose.set_xyz(AtomID(i, ligand_resnum),
+                     xyzVector_double_t(v.x + shift[0], v.y + shift[1], v.z + shift[2]))
+    if ligand_resnum != n_protein + 1:
+        raise RuntimeError(f"{STAGE}: the ligand was not appended last to {pose_path}")
+    return pose, ligand_resnum
+
+
+def _write_table(path: Path, rows: list[dict], columns: list[str]) -> None:
+    """A table, atomically. Checkpoint strings are written as they are, so an empty field stays empty."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n",
+                                    extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+# ── promotion ─────────────────────────────────────────────────────────────────────────────────────
+
+def position_spread(spreads: list[float]) -> float:
+    """A position's measured noise floor: the largest per-variant trial spread, NaN if none measured.
+
+    The largest rather than the mean, because the floor a promotion must clear should be the worst
+    convergence seen at the position; and a per-variant spread rather than one pooled over the
+    position's variants, because pooling would fold the between-variant differences the promotion is
+    testing for into the noise it is tested against. All-identical trials at every variant give 0.0,
+    which is what :func:`bmcpore.scan.spread_is_degenerate` is asked about.
+    """
+    usable = [s for s in spreads if not math.isnan(s)]
+    return max(usable) if usable else float("nan")
+
+
+def _promotion_decision(wt_dg: dict[str, float], per_ligand: dict[str, list[float]],
+                        spread: float, allow_degenerate: bool) -> dict:
+    """Whether a screened position promotes, and the evidence for the answer.
+
+    A position promotes when any screen ligand's best effect clears the position's own spread. A
+    degenerate (exactly 0.0) spread refuses promotion unless ``allow_degenerate``: every trajectory
+    agreeing exactly means the search did not explore, so ``should_promote`` would promote on any
+    difference at all and the decision would rest on nothing.
+    """
+    degenerate = spread_is_degenerate(spread)
+    votes = {lig: bool(should_promote(wt_dg.get(lig, float("nan")), dgs, spread))
+             for lig, dgs in per_ligand.items()}
+    refused = degenerate and not allow_degenerate and any(votes.values())
+    return {
+        "trial_spread": None if math.isnan(spread) else spread,
+        "spread_is_degenerate": degenerate,
+        "wild_type_interface_dg": {k: (None if math.isnan(v) else v) for k, v in wt_dg.items()},
+        "would_promote": any(votes.values()),
+        "refused_for_degenerate_spread": refused,
+        "promoted": any(votes.values()) and not refused,
+    }
+
+
+# ── the selectivity contrasts ─────────────────────────────────────────────────────────────────────
+
+def selectivity_rows(rows: list[dict]) -> list[dict]:
+    """The within-site pairwise contrasts, one per (variant, site, tier, promoted) group. Pure.
+
+    ``d_12pd_minus_pra`` and ``d_12pd_minus_prp`` are differences of interface energies docked at the
+    SAME site. The hypothesis is that the funnel steers what the pore then admits, so a variant that
+    binds the funnel while failing at the constriction is a result to report, not an inconsistency;
+    a contrast taken across two sites would hide exactly that. A ligand that was not docked in a
+    group (the screen tier docks 12PD alone) leaves its contrast **empty**, not 0.0.
+    """
+    groups: dict[tuple, dict[str, float]] = {}
+    for row in rows:
+        key = (int(row["residue_num"]), row["ref_aa"], row["mut_aa"], row["site"], row["tier"],
+               row["promoted"])
+        groups.setdefault(key, {})[row["ligand"]] = _float(row["interface_dg"])
+    out = []
+    for (pos, ref, mut, site, tier, promoted), dgs in groups.items():
+        base = dgs.get(CONTRAST_LIGANDS[0], float("nan"))
+        out.append({
+            "residue_num": pos, "ref_aa": ref, "mut_aa": mut, "site": site, "tier": tier,
+            "promoted": promoted,
+            "d_12pd_minus_pra": _cell(base - dgs.get(CONTRAST_LIGANDS[1], float("nan"))),
+            "d_12pd_minus_prp": _cell(base - dgs.get(CONTRAST_LIGANDS[2], float("nan"))),
+        })
+    return out
+
+
+# ── the stage ─────────────────────────────────────────────────────────────────────────────────────
+
+def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
+        dock: Callable = dock_variant, load_pose: Callable = _load_pose,
+        allow_promotion_on_degenerate_spread: bool = False) -> StageResult:
+    """Dock the tiered plan; no-op when current. See ``bmcpore.stages`` for ``io``.
+
+    ``dock`` and ``load_pose`` are the PyRosetta seams: production passes nothing and gets the real
+    ones, and the stage logic is tested through fakes. ``dock`` is called exactly as
+    :func:`bmcpore.rosetta.docking.dock_variant` is.
+
+    ``allow_promotion_on_degenerate_spread`` permits a promotion decided against a spread of exactly
+    0.0, i.e. against sampling that did not explore. It is off by default and the name is the whole
+    of its documentation: nothing else changes with it.
+    """
+    out, sel_out = io.out_dir / OUTPUT, io.out_dir / SELECTIVITY_OUTPUT
+    prepared = io.out_dir / PREPARED
+    if not prepared.exists():
+        if io.dry_run:
+            return StageResult(STAGE, [], skipped=False,
+                               meta={"dry_run": True, "would_run": False,
+                                     "blocked_by": f"{prepared} is missing; run {PREPARED_STAGE} first"})
+        raise MissingUpstreamOutput(f"{STAGE}: {prepared.name} is missing; run {PREPARED_STAGE} first")
+
+    df = _ddg_table(io, scope)
+    variants, absent = _dockable(io, df)
+    selected = sorted({int(n) for n in df["residue_num"]})
+    plans = assign_tiers(cfg.docking, cfg.pore_positions, selected)
+    jobs = _jobs(cfg, variants, plans)
+    tier_ligands = {name: _ligands_of(cfg, tier) for name, tier in cfg.docking.tiers.items()}
+    every_ligand = sorted({name for names in tier_ligands.values() for name in names})
+    for name in every_ligand:
+        path = _params_path(io, name)
+        if not path.exists():
+            if io.dry_run:
+                return StageResult(STAGE, [], skipped=False,
+                                   meta={"dry_run": True, "would_run": False,
+                                         "blocked_by": f"{path} is missing; run {s07.STAGE} first"})
+            raise MissingUpstreamOutput(f"{STAGE}: {path.name} is missing; run {s07.STAGE} first")
+
+    inputs = _inputs(io, scope, variants, every_ligand)
+    params = _params(cfg, scope, jobs, allow_promotion_on_degenerate_spread)
+    protocol = ScoreProtocol.from_config(cfg)
+
+    reason = "forced" if io.force else _stale_reason(io, params, inputs)
+    tier_meta = {name: {"n_positions": len(plan.positions), "ligands": tier_ligands[name],
+                        "n_trajectories": plan.n_trajectories, "sites": tier_sites(cfg, name)}
+                 for name, plan in plans.items()}
+    if reason is None:
+        return StageResult(STAGE, [out, sel_out], skipped=True,
+                           meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
+                                 "dry_run": io.dry_run, "would_run": False, **absent})
+    if io.dry_run:
+        return StageResult(STAGE, [], skipped=False,
+                           meta={"dry_run": True, "would_run": True, "rerun_reason": reason,
+                                 "scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
+                                 "would_write": [str(out), str(sel_out)], **absent})
+
+    expected = json.loads(json.dumps({
+        "scope": scope, "protocol": _protocol_dict(protocol), "docking": _docking_dict(cfg),
+        "equivalent_chains": list(cfg.symmetry.equivalent_chains),
+        "allow_promotion_on_degenerate_spread": allow_promotion_on_degenerate_spread,
+        "inputs": {str(p): _sha256(p) for p in inputs},
+    }))
+    cp = _open_checkpoint(io, expected)
+    invalidate(out)
+    out.unlink(missing_ok=True)
+    sel_out.unlink(missing_ok=True)
+
+    # One pose in memory at a time. Each (cached pose, ligand) pair is docked once, and the job order
+    # below visits them one after another, so a one-entry cache is the whole of the saving a larger
+    # one would give; holding every variant's pose would be hundreds of assemblies in RAM.
+    loaded: dict[tuple, tuple] = {}
+
+    def docked(job: DockJob, pose_path: Path) -> dict:
+        """Dock one job and checkpoint the result the moment it exists."""
+        cache_key = (str(pose_path), job.ligand)
+        if cache_key not in loaded:
+            loaded.clear()
+            loaded[cache_key] = load_pose(pose_path, _params_path(io, job.ligand), protocol, cfg)
+        pose, ligand_resnum = loaded[cache_key]
+        result = dock(pose, ligand_resnum, cfg.docking, protocol, job.n_trajectories, job.site)
+        row = _row(job, result)
+        cp.append(row)
+        rows[job.key] = row
+        return row
+
+    done = cp.done_keys()
+    rows = {(int(r["residue_num"]), r["mut_aa"], r["ligand"], r["tier"]): r for r in cp.rows()}
+
+    for job in jobs:
+        if job.key not in done:
+            docked(job, _pose_path(io, job.ref_aa, job.residue_num, job.mut_aa))
+
+    promotion, promoted_jobs = _promote(cfg, io, plans, tier_ligands, variants, done, rows,
+                                        docked, allow_promotion_on_degenerate_spread)
+    for job in promoted_jobs:
+        if job.key not in done:
+            docked(job, _pose_path(io, job.ref_aa, job.residue_num, job.mut_aa))
+
+    table = [r for r in cp.rows() if r["tier"] != WILDTYPE_TIER]
+    _write_table(out, table, COLUMNS)
+    _write_table(sel_out, selectivity_rows(table), SELECTIVITY_COLUMNS)
+    write_manifest(out, inputs, params, {}, outputs=[out, sel_out])
+    _discard(io)
+    return StageResult(STAGE, [out, sel_out], skipped=False,
+                       meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
+                             "n_rows": len(table), "n_promoted_rows": len(promoted_jobs),
+                             "promotion": promotion, "selected": selected,
+                             "dry_run": False, "would_run": True, "rerun_reason": reason, **absent})
+
+
+def _promote(cfg, io, plans, tier_ligands, variants, done, rows, docked,
+             allow_degenerate: bool) -> tuple[dict, list[DockJob]]:
+    """Decide promotions and return ``(per-position evidence, the redock jobs they earned)``.
+
+    Returns ``({}, [])`` when ``docking.promote`` is off or every screen tier is empty — the shipped
+    case, and not an error. A promotion needs a ``primary`` tier to redock into; a config that asks
+    for promotion with a populated screen and no primary tier is refused rather than silently
+    dropping the promotion.
+    """
+    screens = {name: plans[name] for name in _screen_tiers(plans) if plans[name].positions}
+    if not cfg.docking.promote or not screens:
+        return {}, []
+    if PRIMARY_TIER not in plans:
+        raise ValueError(f"{STAGE}: docking.promote is on and tier(s) {sorted(screens)} have positions, "
+                         f"but there is no {PRIMARY_TIER!r} tier to redock them at")
+    primary = plans[PRIMARY_TIER]
+    primary_ligands = tier_ligands[PRIMARY_TIER]
+    by_position: dict[int, list[tuple[int, str, str]]] = {}
+    for pos, ref, mut in variants:
+        by_position.setdefault(pos, []).append((pos, ref, mut))
+
+    promotion: dict[str, dict] = {}
+    jobs: list[DockJob] = []
+    for name, plan in screens.items():
+        ligands = tier_ligands[name]
+        for site in tier_sites(cfg, name):
+            wt_dg = {}
+            for ligand in ligands:
+                job = DockJob(WILDTYPE_POSITION, "", "", ligand, site, WILDTYPE_TIER, False,
+                              plan.n_trajectories)
+                row = rows.get(job.key) if job.key in done else None
+                if row is None:
+                    row = docked(job, io.out_dir / PREPARED)
+                wt_dg[ligand] = _float(row["interface_dg"])
+            for pos in plan.positions:
+                group = [rows[(p, m, lig, name)]
+                         for p, _, m in by_position.get(pos, []) for lig in ligands
+                         if (p, m, lig, name) in rows]
+                if not group:
+                    continue
+                spread = position_spread([_spread_of(r) for r in group])
+                per_ligand: dict[str, list[float]] = {lig: [] for lig in ligands}
+                for r in group:
+                    per_ligand[r["ligand"]].append(_float(r["interface_dg"]))
+                decision = _promotion_decision(wt_dg, per_ligand, spread, allow_degenerate)
+                decision["tier"] = name
+                decision["site"] = site
+                promotion[str(pos)] = decision
+                if decision["promoted"]:
+                    jobs.extend(
+                        DockJob(p, ref, mut, lig, site, PRIMARY_TIER, True, primary.n_trajectories)
+                        for p, ref, mut in by_position.get(pos, []) for lig in primary_ligands)
+    return promotion, jobs
+
+
+def _spread_of(row: dict) -> float:
+    """A screened row's own trial spread, as the checkpoint recorded it.
+
+    Fewer than two usable trajectories is no spread at all (NaN, never 0.0), which is
+    :func:`bmcpore.rosetta.protocol.trial_spread`'s rule and not a second one here.
+    """
+    return _float(row["trial_spread"])

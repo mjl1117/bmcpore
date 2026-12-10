@@ -1,0 +1,632 @@
+"""Stage 09: the tiered docking, with the pose builder and ``dock_variant`` replaced.
+
+The stage logic (which variants, which tiers, which sites, the promotion rule and its refusal, the
+NaN-vs-0.0 rule, the checkpoint and what invalidates it, the two tables) is pure given those two
+seams, so it runs by default with no PyRosetta. One ``rosetta``-marked test at the end drives the
+real :func:`dock_variant` through the stage on the docking suite's own ring assembly, to show the
+seams are wired to the real thing.
+
+Nothing here dockes a real structure or a real ligand: the fake's energies are a formula, and every
+test that names a number says where the number comes from.
+"""
+from __future__ import annotations
+
+import csv
+import dataclasses
+import importlib
+import json
+import math
+import re
+import sys
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from bmcpore.config import SymmetryCfg, load_config
+from bmcpore.rosetta.docking import DockResult
+from bmcpore.stages import STAGES, StageIO, manifest_path_for
+from bmcpore.stages import s08_ddg_scan as s08
+from bmcpore.stages import s09_dock_ligands as s09
+
+from .conftest import CONFIGS
+
+# --------------------------------------------------------------------------------------------
+# A small world
+# --------------------------------------------------------------------------------------------
+
+PORE = [3, 6]            # cfg.pore_positions, so the primary tier's positions
+SCREEN = 55              # in stage 08's table but not the pore, so `selected_minus_pore` holds it
+LIGANDS = ["12PD", "PRA", "PRP"]
+SCREEN_DEPTH = 25        # the shipped screen tier's n_trajectories
+PRIMARY_DEPTH = 100      # the shipped primary tier's n_trajectories
+
+#: (residue_num, ref_aa, mut_aa, clash_dominated, scored) rows of the fake stage-08 table.
+DDG_ROWS = [
+    (3, "S", "A", False, True),
+    (3, "S", "C", True, True),     # clash-dominated: reported by stage 08, never docked here
+    (3, "S", "D", False, False),   # stage 08 could not score it, so it has no pose to dock
+    (6, "G", "A", False, True),
+    (6, "G", "W", False, True),
+    (SCREEN, "K", "A", False, True),
+    (SCREEN, "K", "E", False, True),
+]
+DOCKABLE = [(p, r, m) for p, r, m, clash, scored in DDG_ROWS if not clash and scored]
+
+_LABEL = re.compile(r"^([A-Z])(\d+)([A-Z])$")
+
+
+def _position_of(label: str) -> int:
+    """The position a cached pose's label names; the prepared assembly is the wild type, position 0."""
+    m = _LABEL.match(label)
+    return int(m.group(2)) if m else s09.WILDTYPE_POSITION
+
+
+class FakeDock:
+    """Stands in for ``dock_variant``; records every call. Energies are a formula.
+
+    ``interface_dg`` is ``-10.0 - 0.1 * (ligand index) - effect(position)``, so every ligand differs
+    (the contrasts are non-zero and distinct) and the wild type, at position 0, has effect 0. The
+    per-trajectory energies step by 0.1, so a run of ``n`` trajectories has a spread of
+    ``0.1 * (n - 1)`` -- 2.4 at the screen's 25 -- and the kept (lowest) one is the formula's value.
+    """
+
+    def __init__(self):
+        self.calls = []
+        self.effect = {}             # position -> effect, default 0.01 * position
+        self.identical = False       # every trajectory equal, so the spread is exactly 0.0
+        self.step = {}                # (position, mut_aa) -> per-trajectory step, default 0.1
+        self.n_failed = 0            # leading trajectories that produced no number
+        self.all_failed = set()      # (position, mut_aa, ligand) with no usable trajectory at all
+        self.zero = set()            # (position, mut_aa, ligand) whose energy is a measured 0.0
+        self.die_after = None
+
+    def __call__(self, pose, ligand_resnum, docking_cfg, protocol, n_trajectories, mode):
+        label, ligand = pose.label, pose.ligand
+        position = _position_of(label)
+        self.calls.append({"label": label, "ligand": ligand, "mode": mode,
+                           "n_trajectories": n_trajectories, "resnum": ligand_resnum})
+        if self.die_after is not None and len(self.calls) > self.die_after:
+            raise RuntimeError("killed")
+        mut = label[-1] if _LABEL.match(label) else ""
+        if (position, mut, ligand) in self.all_failed:
+            return DockResult(math.nan, math.nan, math.nan, None, math.nan, None,
+                              (math.nan,) * n_trajectories)
+        if (position, mut, ligand) in self.zero:
+            return DockResult(0.0, 0.0, 0.0, True, 0.0, 0, (0.0,) * n_trajectories)
+        effect = self.effect.get(position, 0.01 * position)
+        dg = -10.0 - 0.1 * LIGANDS.index(ligand) - effect
+        step = self.step.get((position, mut), 0.1)
+        trials = (dg,) * n_trajectories if self.identical else tuple(
+            dg + step * k for k in range(n_trajectories))
+        trials = (math.nan,) * self.n_failed + trials[self.n_failed:]
+        return DockResult(dg, 4.0 + 0.01 * position, 2.0, True, 0.5, 6, trials)
+
+
+def make_cfg(mode="pore", promote=True, pore=PORE):
+    base = load_config(CONFIGS / "pdua.yaml")
+    return dataclasses.replace(
+        base, pore_positions=list(pore), symmetry=SymmetryCfg(equivalent_chains=list("ABCDEF")),
+        docking=dataclasses.replace(base.docking, mode=mode, promote=promote))
+
+
+def build_inputs(out, rows=DDG_ROWS, scope="selected", targets=(77,)):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "prepared.pdb").write_text("REMARK a stand-in for the prepared assembly\n", encoding="utf-8")
+    table = []
+    for pos, ref, mut, clash, scored in rows:
+        table.append({c: "" for c in s08.COLUMNS} | {
+            "residue_num": pos, "ref_aa": ref, "mut_aa": mut, "scope": scope,
+            "clash_dominated": str(clash), "n_trials": 20,
+            "dg_variant_reu": repr(-100.0 + pos) if scored else "",
+            "ddg_reu": repr(0.5 * pos) if scored else "",
+        })
+    with open(out / s08.output_for(scope), "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=s08.COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(table)
+    (out / s08.POSE_DIR).mkdir(exist_ok=True)
+    for pos, ref, mut, clash, scored in rows:
+        if scored:
+            (out / s08.POSE_DIR / f"{s08.pose_label(ref, pos, mut)}.pdb").write_text(
+                f"REMARK pose {ref}{pos}{mut}\n", encoding="utf-8")
+    (out / "ligands").mkdir(exist_ok=True)
+    for name in LIGANDS:
+        (out / "ligands" / f"{name}.params").write_text(f"NAME {name}\n", encoding="utf-8")
+    # Stage 04's own output: present, and deliberately naming a position with no ddG row at all.
+    pd.DataFrame({"residue_num": list(targets)}).to_csv(out / "ssm_targets.csv", index=False)
+
+
+@pytest.fixture
+def world(tmp_path):
+    out = tmp_path / "out"
+    build_inputs(out)
+    dock = FakeDock()
+    loads = []
+
+    def load_pose(pose_path, params_path, protocol, cfg):
+        loads.append((pose_path, params_path))
+        return SimpleNamespace(label=pose_path.stem, ligand=params_path.stem), 7
+
+    def run(cfg=None, scope="selected", **kw):
+        io_kw = {k: kw.pop(k) for k in ("force", "dry_run") if k in kw}
+        return s09.run(cfg or make_cfg(), StageIO(out_dir=out, **io_kw), scope=scope, dock=dock,
+                       load_pose=load_pose, **kw)
+
+    return SimpleNamespace(out=out, tmp=tmp_path, dock=dock, loads=loads, run=run)
+
+
+def table(w):
+    return pd.read_csv(w.out / s09.OUTPUT)
+
+
+def selectivity(w):
+    return pd.read_csv(w.out / s09.SELECTIVITY_OUTPUT)
+
+
+def raw(w, name=s09.OUTPUT):
+    with open(w.out / name, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+# --------------------------------------------------------------------------------------------
+# Where the plan comes from
+# --------------------------------------------------------------------------------------------
+
+def test_clash_dominated_variants_from_stage_08_are_not_docked(world):
+    world.run()
+    df = table(world)
+    clashed = pd.DataFrame([{"residue_num": p, "mut_aa": m}
+                            for p, _, m, clash, _ in DDG_ROWS if clash])
+    assert not clashed.empty                                  # the fixture really has one
+    assert df.merge(clashed, on=["residue_num", "mut_aa"]).empty
+    # and the fake was never asked to dock it, so the absence is not just a filtered table
+    assert not any(c["label"] == "S3C" for c in world.dock.calls)
+
+
+def test_a_variant_skipped_for_clash_is_absent_not_zero(world):
+    world.run()
+    df = table(world)
+    assert df.query("residue_num == 3 and mut_aa == 'C'").empty      # clash-dominated
+    assert df.query("residue_num == 3 and mut_aa == 'D'").empty      # stage 08 could not score it
+    # Not a zero row anywhere: every row that exists carries a docked energy.
+    assert df["interface_dg"].notna().all()
+    meta = world.run(force=True).meta
+    assert meta["n_clash_dominated_absent"] == 1 and meta["n_unscored_absent"] == 1
+
+
+def test_selected_is_derived_from_the_stage_08_table_and_not_from_stage_04(world):
+    """Stage 04's selection (position 77) has no ddG row, so it must not reach the screen tier.
+
+    Independently constructed expectation: the positions below are read off ``DDG_ROWS``, which is
+    the fixture's stage-08 table, not off anything the stage computed.
+    """
+    result = world.run()
+    assert result.meta["selected"] == sorted({p for p, *_ in DDG_ROWS})
+    assert 77 not in set(table(world)["residue_num"])
+    assert not any(_position_of(c["label"]) == 77 for c in world.dock.calls)
+    # and the screen tier is exactly the ddG positions that are not the pore
+    assert result.meta["tiers"]["screen"]["n_positions"] == 1
+    assert set(table(world).query("tier == 'screen'")["residue_num"]) == {SCREEN}
+
+
+def test_stage_09_refuses_to_run_before_stage_08(world):
+    (world.out / s08.output_for("selected")).unlink()
+    with pytest.raises(SystemExit, match="ddg_scan_selected.csv is missing"):
+        world.run()
+    assert not (world.out / s09.OUTPUT).exists() and not world.dock.calls
+
+
+def test_the_scope_asked_for_is_the_scope_read(world):
+    """A scope whose table is absent is refused by name, rather than falling back to the other one."""
+    with pytest.raises(SystemExit, match="ddg_scan_all.csv is missing"):
+        world.run(scope="all")
+    assert not world.dock.calls
+
+
+def test_an_empty_screen_tier_is_expected_not_an_error(tmp_path):
+    """The shipped case: stage 08's `selected` scope is the pore alone, so `selected_minus_pore` is empty."""
+    out = tmp_path / "out"
+    build_inputs(out, rows=[r for r in DDG_ROWS if r[0] != SCREEN])
+    dock = FakeDock()
+    result = s09.run(make_cfg(), StageIO(out_dir=out), dock=dock,
+                     load_pose=lambda p, q, pr, c: (SimpleNamespace(label=p.stem, ligand=q.stem), 7))
+    assert result.meta["tiers"]["screen"]["n_positions"] == 0
+    assert result.meta["promotion"] == {}
+    df = pd.read_csv(out / s09.OUTPUT)
+    assert set(df["tier"]) == {"primary"} and len(df) == 3 * 3     # three variants, three ligands
+
+
+# --------------------------------------------------------------------------------------------
+# Tiers, depth and sites
+# --------------------------------------------------------------------------------------------
+
+def test_the_screen_tier_docks_one_ligand_and_the_primary_tier_docks_three(world):
+    world.run()
+    df = table(world)
+    assert set(df.query("tier == 'screen'")["ligand"]) == {"12PD"}
+    assert set(df.query("tier == 'primary'")["ligand"]) == {"12PD", "PRA", "PRP"}
+    # the depths too, read off the calls rather than off the table's usable-trajectory count
+    depths = {(c["label"], c["n_trajectories"]) for c in world.dock.calls}
+    assert ("K55A", SCREEN_DEPTH) in depths and ("S3A", PRIMARY_DEPTH) in depths
+
+
+def test_the_site_column_and_the_mode_handed_to_the_dock_come_from_docking_mode(world):
+    """``docking.mode`` had no consumer before this stage; switching it must change what is docked."""
+    world.run(cfg=make_cfg(mode="funnel"))
+    assert set(table(world)["site"]) == {"funnel"}
+    assert {c["mode"] for c in world.dock.calls} == {"funnel"}
+    world.dock.calls.clear()
+    world.run(cfg=make_cfg(mode="unconstrained"), force=True)
+    assert set(table(world)["site"]) == {"unconstrained"}
+    assert {c["mode"] for c in world.dock.calls} == {"unconstrained"}
+
+
+def test_a_ligand_a_tier_names_must_be_a_configured_ligand(world):
+    base = make_cfg()
+    tiers = dict(base.docking.tiers)
+    tiers["screen"] = dataclasses.replace(tiers["screen"], ligands=["ETOH"])
+    cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers))
+    with pytest.raises(ValueError, match="ETOH"):
+        world.run(cfg=cfg)
+
+
+# --------------------------------------------------------------------------------------------
+# Promotion
+# --------------------------------------------------------------------------------------------
+
+def test_a_screened_position_inside_its_own_spread_is_not_promoted(world):
+    """The fixture's default effect at 55 is 0.55 against a measured screen spread of 2.4."""
+    result = world.run()
+    assert result.meta["promotion"][str(SCREEN)]["trial_spread"] == pytest.approx(0.1 * (SCREEN_DEPTH - 1))
+    assert result.meta["promotion"][str(SCREEN)]["promoted"] is False
+    assert not table(world)["promoted"].any()
+    assert table(world).query("residue_num == @SCREEN")["n_trajectories"].max() == SCREEN_DEPTH
+
+
+def test_a_promoted_position_is_redocked_at_primary_depth_with_all_ligands(world):
+    world.dock.effect[SCREEN] = 50.0          # 50 against the same measured spread of 2.4
+    result = world.run()
+    assert result.meta["promotion"][str(SCREEN)]["promoted"] is True
+    df = table(world)
+    promoted = df[df["promoted"].astype(bool)]
+    assert set(promoted["residue_num"]) == {SCREEN}
+    assert set(promoted["ligand"]) == {"12PD", "PRA", "PRP"}
+    assert (promoted["n_trajectories"] == PRIMARY_DEPTH).all()
+    # the depth is the primary tier's, read off the call and not off the row
+    redock = [c for c in world.dock.calls if c["label"] == "K55E" and c["ligand"] == "PRP"]
+    assert [c["n_trajectories"] for c in redock] == [PRIMARY_DEPTH]
+    # the screen rows that earned it stay, at their own depth
+    assert (df.query("tier == 'screen'")["n_trajectories"] == SCREEN_DEPTH).all()
+
+
+def test_promotion_is_refused_on_a_degenerate_spread_and_the_override_names_what_it_permits(world):
+    """A spread of exactly 0.0 means the search did not explore, so the effect is measured against nothing.
+
+    The effect here is 50.0, far outside anything the screen could have resolved, so this is not two
+    zeros being compared: with a real spread the same numbers promote (the test above), and the only
+    thing that changes between the two halves below is the override.
+    """
+    world.dock.effect[SCREEN] = 50.0
+    world.dock.identical = True
+    refused = world.run().meta["promotion"][str(SCREEN)]
+    assert refused["trial_spread"] == 0.0 and refused["spread_is_degenerate"] is True
+    assert refused["would_promote"] is True and refused["refused_for_degenerate_spread"] is True
+    assert refused["promoted"] is False
+    assert not table(world)["promoted"].any()
+
+    allowed = world.run(force=True, allow_promotion_on_degenerate_spread=True)
+    decision = allowed.meta["promotion"][str(SCREEN)]
+    assert decision["refused_for_degenerate_spread"] is False and decision["promoted"] is True
+    assert set(table(world)[table(world)["promoted"].astype(bool)]["ligand"]) == set(LIGANDS)
+
+
+def test_promote_off_in_the_config_promotes_nothing_however_large_the_effect(world):
+    """``docking.promote`` had no consumer before this stage; turning it off must change the outcome."""
+    world.dock.effect[SCREEN] = 50.0
+    result = world.run(cfg=make_cfg(promote=False))
+    assert result.meta["promotion"] == {}
+    assert not table(world)["promoted"].any()
+    assert PRIMARY_DEPTH not in set(table(world).query("residue_num == @SCREEN")["n_trajectories"])
+    # and no wild-type baseline was docked, because nothing had to be compared against one
+    assert not any(c["label"] == "prepared" for c in world.dock.calls)
+
+
+def test_the_wild_type_baseline_is_docked_at_the_screens_depth_and_is_not_a_row(world):
+    """Comparing a 25-trajectory variant against a 100-trajectory wild type would compare two depths."""
+    world.run()
+    wt = [c for c in world.dock.calls if c["label"] == "prepared"]
+    assert [c["n_trajectories"] for c in wt] == [SCREEN_DEPTH]
+    assert [c["ligand"] for c in wt] == ["12PD"]
+    assert s09.WILDTYPE_TIER not in set(table(world)["tier"])
+    assert s09.WILDTYPE_POSITION not in set(table(world)["residue_num"])
+
+
+def test_a_screen_with_one_trajectory_has_no_spread_and_so_cannot_promote(world):
+    """One trajectory cannot measure convergence, so the floor is NaN and no effect clears it."""
+    base = make_cfg()
+    tiers = dict(base.docking.tiers)
+    tiers["screen"] = dataclasses.replace(tiers["screen"], n_trajectories=1)
+    cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers))
+    world.dock.effect[SCREEN] = 50.0
+    decision = world.run(cfg=cfg).meta["promotion"][str(SCREEN)]
+    assert decision["trial_spread"] is None            # NaN: no data, not a measured 0.0
+    assert decision["promoted"] is False and decision["refused_for_degenerate_spread"] is False
+
+
+def test_a_positions_noise_floor_is_its_worst_converging_variant_not_its_best(world):
+    """Two variants at 55, one converging ten times better than the other, one shared effect.
+
+    Independently worked: the screen runs 25 trajectories, so the per-variant spread is 24 steps --
+    2.4 for the variant stepping by 0.1 and 0.24 for the one stepping by 0.01. The effect is 1.0,
+    which sits between them. Reading the floor off the better-converging variant would promote on
+    sampling the position has already been shown not to have.
+    """
+    world.dock.effect[SCREEN] = 1.0
+    world.dock.step[(SCREEN, "E")] = 0.01
+    decision = world.run().meta["promotion"][str(SCREEN)]
+    assert decision["trial_spread"] == pytest.approx(2.4)
+    assert decision["promoted"] is False
+    assert not table(world)["promoted"].any()
+
+
+def test_position_spread_is_the_largest_measured_per_variant_spread(world):
+    assert s09.position_spread([1.0, 4.0, 2.0]) == 4.0
+    assert s09.position_spread([math.nan, 3.0]) == 3.0
+    assert math.isnan(s09.position_spread([math.nan, math.nan]))
+    assert math.isnan(s09.position_spread([]))
+    assert s09.position_spread([0.0, 0.0]) == 0.0       # a measured zero, which is the degenerate case
+
+
+# --------------------------------------------------------------------------------------------
+# NaN is no data; 0.0 is a measured zero
+# --------------------------------------------------------------------------------------------
+
+def test_no_usable_trajectory_leaves_contacts_and_the_face_empty_rather_than_zero_or_false(world):
+    world.dock.all_failed = {(6, "A", "PRA")}
+    world.run()
+    row = next(r for r in raw(world)
+               if (int(r["residue_num"]), r["mut_aa"], r["ligand"]) == (6, "A", "PRA"))
+    assert row["contacts"] == "" and row["on_concave_face"] == ""
+    assert row["interface_dg"] == "" and row["min_distance_to_pore"] == ""
+    # and the distinction survives the read back: NaN, not 0 and not False
+    df = table(world)
+    cell = df.query("residue_num == 6 and mut_aa == 'A' and ligand == 'PRA'").iloc[0]
+    assert pd.isna(cell["contacts"]) and pd.isna(cell["on_concave_face"])
+
+
+def test_a_measured_zero_is_written_as_a_zero_and_not_as_no_data(world):
+    world.dock.zero = {(6, "W", "PRP")}
+    world.run()
+    row = next(r for r in raw(world)
+               if (int(r["residue_num"]), r["mut_aa"], r["ligand"]) == (6, "W", "PRP"))
+    assert row["interface_dg"] == "0.0" and row["min_distance_to_pore"] == "0.0"
+    assert row["contacts"] == "0" and row["on_concave_face"] == "True"
+
+
+def test_n_trajectories_is_the_count_that_produced_a_number(world):
+    world.dock.n_failed = 4
+    world.run()
+    assert set(table(world).query("tier == 'screen'")["n_trajectories"]) == {SCREEN_DEPTH - 4}
+    assert set(table(world).query("tier == 'primary'")["n_trajectories"]) == {PRIMARY_DEPTH - 4}
+
+
+# --------------------------------------------------------------------------------------------
+# The selectivity contrasts
+# --------------------------------------------------------------------------------------------
+
+def test_the_contrasts_are_the_within_site_differences(world):
+    world.run()
+    sel = selectivity(world)
+    row = sel.query("residue_num == 3 and mut_aa == 'A' and tier == 'primary'").iloc[0]
+    # Independent oracle, worked by hand from the fake's formula: the ligands differ only by
+    # -0.1 * their index, so 12PD - PRA is +0.1 and 12PD - PRP is +0.2, at every position.
+    assert row["d_12pd_minus_pra"] == pytest.approx(0.1)
+    assert row["d_12pd_minus_prp"] == pytest.approx(0.2)
+
+
+def test_selectivity_contrasts_are_absent_where_a_ligand_was_not_docked(world):
+    world.run()
+    sel = selectivity(world)
+    screened = sel.query("tier == 'screen' and not promoted")
+    assert not screened.empty
+    assert screened["d_12pd_minus_pra"].isna().all()
+    assert screened["d_12pd_minus_prp"].isna().all()
+
+
+def test_a_contrast_is_never_taken_across_two_sites():
+    """Pure: two sites' rows for one variant give two contrasts, each inside its own site.
+
+    The funnel may bind what the pore refuses, so a contrast mixing the two would hide the result
+    the hypothesis predicts.
+    """
+    def row(site, ligand, dg):
+        return {"residue_num": 3, "ref_aa": "S", "mut_aa": "A", "site": site, "tier": "primary",
+                "promoted": "False", "ligand": ligand, "interface_dg": repr(dg)}
+
+    rows = [row("pore", "12PD", -5.0), row("pore", "PRA", -1.0), row("pore", "PRP", -2.0),
+            row("funnel", "12PD", -50.0), row("funnel", "PRA", -10.0), row("funnel", "PRP", -20.0)]
+    out = {r["site"]: r for r in s09.selectivity_rows(rows)}
+    assert set(out) == {"pore", "funnel"}
+    assert float(out["pore"]["d_12pd_minus_pra"]) == pytest.approx(-4.0)
+    assert float(out["funnel"]["d_12pd_minus_pra"]) == pytest.approx(-40.0)
+    # -49.0 would be 12PD at the funnel minus PRA at the pore: the mistake this test exists for.
+    assert float(out["funnel"]["d_12pd_minus_pra"]) != pytest.approx(-49.0)
+
+
+def test_a_contrast_is_empty_when_the_ligand_it_needs_produced_no_number():
+    rows = [{"residue_num": 3, "ref_aa": "S", "mut_aa": "A", "site": "pore", "tier": "primary",
+             "promoted": "False", "ligand": lig, "interface_dg": dg}
+            for lig, dg in (("12PD", "-5.0"), ("PRA", ""), ("PRP", "-2.0"))]
+    (out,) = s09.selectivity_rows(rows)
+    assert out["d_12pd_minus_pra"] == ""                 # no data, not 0.0
+    assert float(out["d_12pd_minus_prp"]) == pytest.approx(-3.0)
+
+
+# --------------------------------------------------------------------------------------------
+# Resumability and currency
+# --------------------------------------------------------------------------------------------
+
+def test_a_killed_run_resumes_without_redocking_what_it_already_did(world):
+    world.dock.die_after = 5
+    with pytest.raises(RuntimeError):
+        world.run()
+    assert (world.out / "docking.checkpoint.csv").exists()
+    assert not (world.out / s09.OUTPUT).exists()
+    first = [(c["label"], c["ligand"]) for c in world.dock.calls]
+    world.dock.die_after = None
+    world.dock.calls.clear()
+    world.run()
+    again = [(c["label"], c["ligand"]) for c in world.dock.calls]
+    assert not set(first[:5]) & set(again)              # the finished work was not repeated
+    # Independently counted: three dockable pore variants x three ligands, plus two dockable
+    # screen variants x the screen's one ligand.
+    assert len(table(world)) == 3 * len(LIGANDS) + 2
+    assert not (world.out / "docking.checkpoint.csv").exists()
+
+
+def test_a_re_relaxed_pose_discards_the_checkpoint_rather_than_mixing_two_structures(world):
+    world.dock.die_after = 5
+    with pytest.raises(RuntimeError):
+        world.run()
+    done = {(c["label"], c["ligand"]) for c in world.dock.calls}
+    (world.out / s08.POSE_DIR / "S3A.pdb").write_text("REMARK re-relaxed\n", encoding="utf-8")
+    world.dock.die_after = None
+    world.dock.calls.clear()
+    world.run()
+    assert done <= {(c["label"], c["ligand"]) for c in world.dock.calls}   # all of it docked again
+    assert not (world.out / "docking.checkpoint.csv").exists()
+
+
+def test_a_current_pair_of_tables_is_a_no_op_and_a_re_relaxed_pose_is_not(world):
+    world.run()
+    n = len(world.dock.calls)
+    assert world.run().skipped is True and len(world.dock.calls) == n
+    (world.out / s08.POSE_DIR / "G6W.pdb").write_text("REMARK re-relaxed\n", encoding="utf-8")
+    result = world.run()
+    assert result.skipped is False and len(world.dock.calls) > n
+    manifest = json.loads(manifest_path_for(world.out / s09.OUTPUT).read_text(encoding="utf-8"))
+    assert str(world.out / s08.POSE_DIR / "G6W.pdb") in manifest["inputs"]
+
+
+def test_editing_the_selectivity_table_reruns_the_stage(world):
+    world.run()
+    assert world.run().skipped is True
+    (world.out / s09.SELECTIVITY_OUTPUT).write_text("site\n", encoding="utf-8")
+    assert world.run().skipped is False
+
+
+def test_changing_the_mode_reruns_rather_than_serving_the_other_questions_answer(world):
+    world.run()
+    assert world.run().skipped is True
+    result = world.run(cfg=make_cfg(mode="funnel"))
+    assert result.skipped is False and result.meta["rerun_reason"]
+    assert set(table(world)["site"]) == {"funnel"}
+
+
+def test_a_dry_run_writes_nothing_and_says_what_it_would_do(world):
+    result = world.run(dry_run=True)
+    assert result.meta["would_run"] is True and result.outputs == []
+    assert str(world.out / s09.OUTPUT) in result.meta["would_write"]
+    assert not (world.out / s09.OUTPUT).exists() and not world.dock.calls
+    world.run()
+    assert world.run(dry_run=True).skipped is True
+
+
+def test_a_dry_run_before_stage_08_reports_the_block_instead_of_exiting(world):
+    (world.out / "prepared.pdb").unlink()
+    result = world.run(dry_run=True)
+    assert result.meta["would_run"] is False and "prepared.pdb" in result.meta["blocked_by"]
+
+
+def test_missing_ligand_params_is_a_refusal_naming_stage_07(world):
+    (world.out / "ligands" / "PRP.params").unlink()
+    with pytest.raises(SystemExit, match="PRP.params is missing"):
+        world.run()
+
+
+def test_a_scored_variant_with_no_cached_pose_is_a_refusal_not_a_silent_gap(world):
+    (world.out / s08.POSE_DIR / "G6A.pdb").unlink()
+    with pytest.raises(FileNotFoundError, match="G6A"):
+        world.run()
+    assert not world.dock.calls
+
+
+# --------------------------------------------------------------------------------------------
+# Registry and imports
+# --------------------------------------------------------------------------------------------
+
+def test_the_registry_runs_this_stage(world):
+    assert STAGES[s09.STAGE] is s09.run and s09.STAGE == "09_dock_ligands"
+    assert s09.OUTPUT == "docking.csv" and s09.SELECTIVITY_OUTPUT == "docking_selectivity.csv"
+
+
+def test_the_table_has_exactly_the_declared_columns(world):
+    world.run()
+    assert list(table(world).columns) == s09.COLUMNS
+    assert list(selectivity(world).columns) == s09.SELECTIVITY_COLUMNS
+    # the spread the promotion rule needs is checkpoint state, never a table column
+    assert "trial_spread" not in s09.COLUMNS and "trial_spread" in s09._CHECKPOINT_COLUMNS
+
+
+def test_importing_the_stage_does_not_require_pyrosetta(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyrosetta", None)
+    saved = dict(vars(s09))
+    try:
+        importlib.reload(s09)
+    finally:
+        vars(s09).update(saved)
+
+
+# --------------------------------------------------------------------------------------------
+# The real dock_variant, once, on the docking suite's ring assembly
+# --------------------------------------------------------------------------------------------
+
+from .test_rosetta_docking import CHAINS as RING_CHAINS  # noqa: E402
+from .test_rosetta_docking import FIXTURE_FUNNEL_RADIUS  # noqa: E402
+from .test_rosetta_docking import PROTOCOL as RING_PROTOCOL  # noqa: E402
+from .test_rosetta_docking import assembly, pose, touching  # noqa: E402,F401 - module fixtures, reused
+
+
+@pytest.mark.rosetta
+def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, touching):  # noqa: F811
+    """Two variants at one pore position, one ligand, two trajectories, docked for real.
+
+    The pose builder is still a seam: no ligand ``.params`` file and no prepared PduA structure is
+    committed here (PyRosetta's licence covers neither), so the ligand is the fixture's own
+    one-residue chain and the cached-pose files are stand-ins that this seam ignores. What runs for
+    real is ``dock_variant``: the restraints, the sampling, the stripping and the measurements.
+    """
+    out = tmp_path / "out"
+    build_inputs(out, rows=[(39, "G", "A", False, True), (39, "G", "W", False, True)])
+    base = load_config(CONFIGS / "pdua.yaml")
+    tiers = {"primary": dataclasses.replace(base.docking.tiers["primary"], ligands=["12PD"],
+                                            n_trajectories=2)}
+    cfg = dataclasses.replace(
+        base, pore_positions=[39], symmetry=SymmetryCfg(equivalent_chains=list(RING_CHAINS)),
+        docking=dataclasses.replace(base.docking, tiers=tiers, promote=False,
+                                    funnel_radius=FIXTURE_FUNNEL_RADIUS),
+        rosetta=dataclasses.replace(base.rosetta, score_function=RING_PROTOCOL.score_function,
+                                    repack_radius=RING_PROTOCOL.repack_radius,
+                                    n_trials=RING_PROTOCOL.n_trials,
+                                    backbone_minimization=RING_PROTOCOL.backbone_minimization,
+                                    clash_fa_rep_fraction=RING_PROTOCOL.clash_fa_rep_fraction,
+                                    seed=RING_PROTOCOL.seed))
+    ligand_resnum = touching.total_residue()
+    s09.run(cfg, StageIO(out_dir=out),
+            load_pose=lambda *a: (touching, ligand_resnum))
+    df = pd.read_csv(out / s09.OUTPUT)
+    assert len(df) == 2 and set(df["mut_aa"]) == {"A", "W"}
+    assert df["interface_dg"].notna().all()
+    assert (df["n_trajectories"] == 2).all()
+    # Contacts are REPORTED, which is the point of the column, not asserted to be positive.
+    # Measured on this fixture: the ligand starts 2.2 A off the pore and the kept trajectory of two
+    # has drifted off the protein, so the count is a real 0 and the interface energy a real 0.0 --
+    # exactly the state carried-forward note 5 is about, and the reason a zero interface alone cannot
+    # be read as "this variant does not bind". Pinning it at 0 would be pinning two trajectories of a
+    # stochastic search, so only that it is a reported integer and not "no data" is asserted.
+    assert df["contacts"].notna().all() and (df["contacts"] >= 0).all()
+    assert df["contacts"].dtype.kind in "iu"
+    assert df["min_distance_to_pore"].notna().all() and (df["min_distance_to_pore"] >= 0).all()
+    sel = pd.read_csv(out / s09.SELECTIVITY_OUTPUT)
+    assert sel["d_12pd_minus_pra"].isna().all()      # PRA was not docked at this tier
