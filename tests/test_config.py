@@ -459,13 +459,17 @@ LYSINE_NZ = {"pdua.yaml": (8.87, 5.02), "pduj.yaml": (12.08, 4.65)}
 # How far above the mid-plane the shipped balls keep their lowest point, in angstroms.
 MID_PLANE_CLEARANCE = 1.0
 
-# Each regime's funnel depth in angstroms - the highest in-funnel backbone atom above the mid-plane,
-# as the author measured it on 3NGK and 5D6V. An INPUT to the radius derivation, recorded here and in
-# the config comments; deliberately not a config key, because a sphere cannot honour an axial extent.
-FUNNEL_DEPTH = {"pdua.yaml": 13.0, "pduj.yaml": 14.0}
+# Each regime's funnel depth in angstroms - the highest in-funnel BACKBONE atom above the mid-plane,
+# as the author measured it on 3NGK and 5D6V. Unrounded: the percentages below move by about half a
+# point between 13.0 and 13.08, which does not change which radius the criterion picks but does change
+# what the comments claim. An INPUT to the radius derivation, recorded here and in the config comments;
+# deliberately not a config key, because a sphere cannot honour an axial extent.
+FUNNEL_DEPTH = {"pdua.yaml": 13.08, "pduj.yaml": 14.19}
 
 # The share of the restraint's volume that may sit above the structure. The criterion the radii were
-# chosen by: the largest radius on a 0.5 A grid that stays under this.
+# chosen by: the largest radius on a 0.5 A grid that stays under this. A FLOOR on the solvent, not the
+# solvent fraction - the depth is the highest backbone atom and the surface dips toward the axis - so
+# this bound should not be tightened as though the shares it admits were exact.
 MAX_SOLVENT_SHARE = 0.20
 
 
@@ -495,7 +499,7 @@ def test_each_regimes_funnel_ball_is_the_largest_one_under_the_solvent_bound(con
     assert solvent_share(dock.funnel_restraint_radius, depth) <= MAX_SOLVENT_SHARE
     assert solvent_share(dock.funnel_restraint_radius + 0.5, depth) > MAX_SOLVENT_SHARE
     # The shares themselves, so a reader sees what the restraint actually covers.
-    expected = {"pdua.yaml": 0.156, "pduj.yaml": 0.189}[config]
+    expected = {"pdua.yaml": 0.151, "pduj.yaml": 0.176}[config]
     assert solvent_share(dock.funnel_restraint_radius, depth) == pytest.approx(expected, abs=0.001)
 
 

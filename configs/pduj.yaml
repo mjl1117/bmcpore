@@ -92,7 +92,8 @@ docking:
   # profile on the +axis side alone and concluded the funnel opened that way; comparing both
   # recessions shows 5D6V's concave face is -axis, the opposite of 3NGK's. The radius is unaffected -
   # a funnel's width does not depend on which way it opens - but see `concave_face`.) PduJ's
-  # funnel is wider and shallower than PduA's 16 A; this key carried PduA's number for both regimes
+  # funnel is wider than PduA's 16 A, and marginally deeper too (14.19 against 13.08 A); this key
+  # carried PduA's number for both regimes
   # until that was caught, which is exactly the cross-regime carry-over this file keeps being bitten by.
   # Nothing is restrained with this: `concave_face` places its radial bands against it, so the face is
   # measured over the funnel and not over the lateral tiling corner, and a docked pose is classified by
@@ -100,12 +101,14 @@ docking:
   funnel_radius: 20.0
   # The ball the funnel restraint holds the ligand in: radius, and the centre's offset from the ring's
   # mid-plane along the concave face. PER REGIME, and NOT PduA's: sharing them was a mistake once
-  # already. Same criterion, this structure's numbers: 5D6V's funnel is about 14 A deep, so radius 9.0
-  # leaves 18.9% of the ball's volume above the shell (9.5 would leave 23.6%), and the ball spans
-  # t = +1 to +19. It reaches 9 of this funnel's 20 A radius.
-  # What this gives up: more than half of PduJ's radial extent is outside the free region - its funnel
-  # is wider than PduA's but no deeper, so a sphere covers proportionally less of it. The restraint
-  # biases toward the inner part of the mouth.
+  # already. Same criterion, this structure's numbers: 5D6V's funnel is 14.19 A deep (highest in-funnel
+  # backbone atom, measured), so radius 9.0 leaves 17.6% of the ball's volume above the shell (9.5 would
+  # leave 22.3%), and the ball spans t = +1 to +19. It reaches 9 of this funnel's 20 A radius. That
+  # percentage is a FLOOR on the solvent, not the fraction: see config.py.
+  # What this gives up: more than half of PduJ's radial extent is outside the free region. PduJ is
+  # wider than PduA IN PROPORTION TO ITS DEPTH - 20 against 16 A of width is +25%, while 14.19 against
+  # 13.08 A of depth is only +8.5% - so a sphere low enough to stay inside it covers proportionally
+  # less. (PduJ is slightly DEEPER than PduA, not shallower; an earlier note here had that backwards.)
   # Reported, not required: K36's NZ (r = 12.08, t = +4.65, measured) is 13.21 A from this ball's
   # centre, 4.21 A outside it. An axis-centred ball containing it while clearing the mid-plane would
   # need a radius of 21.8 A inside a 20 A funnel - impossible - and even at a bare 0.5 A clearance it

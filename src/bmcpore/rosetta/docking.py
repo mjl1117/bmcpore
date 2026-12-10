@@ -239,20 +239,26 @@ def funnel_ball(
     crosses the mid-plane or passes the rim.
 
     **A sphere is the wrong shape for a funnel, and the configured radius is a managed compromise
-    rather than a fit.** A funnel is 13-14 A deep and 16-20 A wide, so an axis-centred sphere that
-    reached the rim would stand about twice as tall as the funnel is deep and most of it would be
-    solvent above the shell. At the first sizes this code shipped (radius 12 and 16) that was 50% of
-    the ball's volume on PduA and 64% on PduJ - at which point a "non-binder" verdict could be
-    reporting the restraint's geometry rather than the protein, which is a correctness problem and not
-    an efficiency one.
+    rather than a fit.** A funnel is 13.08 A deep on 3NGK and 14.19 A on 5D6V against 16 and 20 A of
+    width, so an axis-centred sphere that reached the rim would stand about twice as tall as the
+    funnel is deep and most of it would be solvent above the shell. This code first shipped radius
+    11.5 in both regimes, then 12.0 on PduA and 16.0 on PduJ, at which 50% and 64% of the ball's
+    volume stood above the shell - at which point a "non-binder" verdict could be reporting the
+    restraint's geometry rather than the protein, which is a correctness problem and not an
+    efficiency one.
 
     So the radius is sized by criterion: the largest on a 0.5 A grid whose volume above the
     structure's highest in-funnel backbone atom stays under 20%, with the centre as low as the
-    mid-plane clearance allows. That gives radius 8.0 at 15.6% on PduA and 9.0 at 18.9% on PduJ (see
-    each config's comment for the arithmetic). **The residual is real and is not zero:** about a
-    sixth of the restraint's free volume is still solvent, and in exchange the ball reaches only half
-    of PduA's radial extent and 45% of PduJ's - the outer part of each funnel is outside the free
-    region, so a ligand there pays the flat-harmonic penalty rather than being free.
+    mid-plane clearance allows. That gives radius 8.0 at 15.1% on PduA and 9.0 at 17.6% on PduJ (see
+    each config's comment for the arithmetic).
+
+    **The residual is real, is not zero, and is a FLOOR rather than the figure itself.** AT LEAST a
+    sixth of the restraint's free volume is solvent: the depth it is measured against is the HIGHEST
+    in-funnel backbone atom, and the surface dips toward the axis, so the true solvent share is
+    larger than 15.1% and 17.6%. Those numbers bound the problem, they do not state it, and the 20%
+    bound should not be tightened as though they did. In exchange the ball reaches only half of PduA's
+    radial extent and 45% of PduJ's - the outer part of each funnel is outside the free region, so a
+    ligand there pays the flat-harmonic penalty rather than being free.
 
     There is no funnel-depth parameter and should not be: the depth is an input to the derivation
     above, not a control. A cone or a disc would fit the funnel properly; neither can be written with

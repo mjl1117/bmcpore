@@ -152,12 +152,18 @@ class DockingCfg:
     # low as the mid-plane clearance allows, since that is strictly best for the same radius. The
     # fraction is a spherical cap: with the centre at radius + 1.0 the top sits at 2 * radius + 1.0,
     # so a funnel of depth D leaves a cap of height a = 2 * radius + 1.0 - D and a share of
-    # a^2 (3 * radius - a) / (4 * radius^3).
+    # a^2 (3 * radius - a) / (4 * radius^3). D is the author's measurement per structure: 13.08 A on
+    # 3NGK and 14.19 A on 5D6V, and every percentage quoted in this project comes from those two
+    # figures and not from rounded ones.
+    #
+    # The share is a FLOOR on the solvent, not the solvent fraction: D is the HIGHEST in-funnel
+    # backbone atom and the surface dips toward the axis, so more of the ball is solvent than the
+    # figure says. Do not tighten the bound as though the figure were exact.
     #
     # Why that criterion and not "no solvent at all": a sphere is the wrong shape for a funnel and no
-    # parameter fixes that. A funnel is 13-14 A deep and 16-20 A wide, so an axis-centred sphere
+    # parameter fixes that. A funnel is 13.08-14.19 A deep and 16-20 A wide, so an axis-centred sphere
     # reaching the rim must stand about twice as tall as the funnel. Zero solvent needs radius
-    # (D - 1) / 2, which is 6.0-6.5 A and gives up two thirds of the funnel's radial extent. 20% buys
+    # (D - 1) / 2, which is 6.0-6.6 A and gives up two thirds of the funnel's radial extent. 20% buys
     # back half of it. A cone or a disc would fit properly, and Rosetta cannot express either without
     # a virtual residue on the axis, which would shift every pose index (see
     # `bmcpore.rosetta.docking.funnel_ball`). There is deliberately NO funnel-depth key: the depth is
@@ -341,11 +347,18 @@ def _validate_funnel_ball(cfg: RegimeConfig) -> None:
     has to stand further off the mid-plane than its own radius; and it must not reach out past the
     funnel rim, so its radius cannot exceed `funnel_radius`.
 
-    What is NOT checked here: that the ball contains the funnel throat. The throat's position is a
-    measurement of one structure (about 8.9 A out and 5.0 A up on 3NGK) and asserting a PduA number
-    against every regime's config would be the cross-regime carry-over this project has already been
-    bitten by. Each shipped config's containment of that point is pinned in `tests/test_config.py`
-    instead, so an edit that breaks it fails, while a new regime is free to measure its own throat.
+    What is NOT checked here, and is not checked anywhere: that the ball contains the funnel throat or
+    the funnel lysine. That was once a requirement and is no longer one - at the shipped sizes NEITHER
+    regime's lysine is inside its ball, and on PduJ containing it is impossible (it would need a radius
+    of 21.8 A inside a 20 A funnel). `tests/test_config.py` REPORTS where each lysine falls, pinning
+    the distances so that a resize surfaces its effect; it does not require containment, and no edit is
+    blocked by it. Said plainly because the previous wording here promised a check that had already
+    been removed, which is worse than the gap: it tells the next reader not to add one.
+
+    Also not checked here: the share of the ball's volume sitting above the structure, which is the
+    criterion the shipped radii were chosen by. That needs each structure's funnel depth, which is
+    deliberately not a config key (see `DockingCfg.funnel_restraint_radius`), so it is pinned in the
+    config tests from the depths recorded there rather than enforced at load time.
     """
     d = cfg.docking
     where = f"{cfg.regime}: docking.funnel_restraint_radius {d.funnel_restraint_radius}"

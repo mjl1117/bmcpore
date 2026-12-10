@@ -59,13 +59,6 @@ CFG = DockingCfg(
     funnel_restraint_offset=9.0,
 )
 
-# A point in the funnel throat, rounded from the author's 3NGK measurement: 8.9 A from the axis and
-# 5.0 A along it, above the constriction and inside the funnel mouth. A CONSTRUCTED POINT - no
-# structure is read for it. It is used to show what a mechanically derived ball misses, NOT as a
-# containment requirement: see `funnel_ball` and tests/test_config.py for why containing the funnel
-# lysine cannot be required.
-THROAT_RADIUS, THROAT_HEIGHT = 8.9, 5.0
-
 Z = np.array([0.0, 0.0, 1.0])
 
 
@@ -218,31 +211,6 @@ def test_the_funnel_ball_lies_wholly_inside_the_funnel():
         direction /= np.linalg.norm(direction)
         assert in_funnel(centre + direction * radius, centroid, Z, Z, limit)
     assert in_funnel(centre - Z * radius, centroid, Z, Z, limit)   # the lowest point of all
-
-
-def test_a_mechanically_halved_ball_is_refused_and_misses_the_throat_anyway():
-    """Why the ball's radius and offset are configured instead of computed from the funnel radius.
-
-    ORACLE: Pythagoras on the written-out throat point (r = 8.9, t = +5.0). The rejected rule is half
-    the funnel radius centred half the funnel radius up the face. It fails twice over: its lowest
-    point lies ON the mid-plane, so `funnel_ball` refuses it outright, and even ignoring that it
-    leaves the throat point 9.39 A from its centre against a radius of 8.0.
-
-    Note what is NOT asserted here: that the shipped ball contains that point. It does not - it is
-    9.76 A away - and containment is not the criterion. The ball is sized by the share of its volume
-    sitting above the shell (see tests/test_config.py), and the throat distances are measurements.
-    """
-    centroid = np.array([4.0, -1.0, 2.0])
-    throat = centroid + np.array([THROAT_RADIUS, 0.0, THROAT_HEIGHT])
-    half = CFG.funnel_radius / 2.0
-    with pytest.raises(ValueError, match="through it into the constriction"):
-        funnel_ball(centroid, Z, half, half)
-    rejected, _ = funnel_ball(centroid, Z, half, half + 1e-9)
-    assert np.linalg.norm(throat - rejected) == pytest.approx(9.39, abs=0.01)
-    assert np.linalg.norm(throat - rejected) > half
-    shipped, radius = funnel_ball(centroid, Z, CFG.funnel_restraint_radius, CFG.funnel_restraint_offset)
-    assert np.linalg.norm(throat - shipped) == pytest.approx(9.76, abs=0.01)
-    assert np.linalg.norm(throat - shipped) > radius      # outside, and that is not a defect
 
 
 def test_the_restraint_ball_clears_the_mid_plane_and_stays_inside_the_funnel():

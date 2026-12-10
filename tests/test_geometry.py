@@ -655,16 +655,19 @@ def test_a_bowl_with_an_open_pore_still_has_a_measurable_face():
     assert np.allclose(concave_face(coords, np.zeros(3), Z, RIM), Z)
 
 
-def test_the_near_axis_band_holds_the_pore_lining_and_not_one_stray_atom():
-    # Pins the pad: the band reaches _AXIS_PAD beyond the innermost atom, so it holds the lining
-    # shell. A pad of 0 would leave a single atom deciding the near-axis surface of a real shell.
+def test_the_near_axis_band_holds_the_pore_lining_and_not_one_ring_of_it():
+    # Pins the pad: the band reaches _AXIS_PAD beyond the innermost atom, so it holds several radial
+    # shells of the lining rather than the single innermost ring. Counting ATOMS would not say that -
+    # this bowl's innermost ring alone is 80 atoms, so an atom count passes with the pad at 0 and the
+    # claim in this comment would be false. Counting distinct radii is what the pad actually changes.
     from bmcpore.rosetta.geometry import _AXIS_PAD
 
     assert _AXIS_PAD == 2.0
     coords = hollow(bowl())
     radii = np.linalg.norm(coords[:, :2], axis=1)
-    in_band = (radii <= radii.min() + _AXIS_PAD).sum()
-    assert in_band > 1, "the band holds only the innermost atom, so the pad is doing nothing"
+    shells = np.unique(np.round(radii[radii <= radii.min() + _AXIS_PAD], 6))
+    assert len(shells) > 1, "the band holds one radial shell, so the pad is doing nothing"
+    assert len(np.unique(np.round(radii[radii <= radii.min()], 6))) == 1
     # And the band stays a pore band: it does not reach the rim band, or there would be no funnel
     # between them to measure.
     assert radii.min() + _AXIS_PAD < 0.75 * RIM
@@ -677,3 +680,44 @@ def test_a_funnel_radius_too_small_to_separate_the_pore_from_the_rim_is_no_data(
     coords = hollow(bowl())
     assert np.isnan(concave_face(coords, np.zeros(3), Z, 7.0)).all()
     assert np.allclose(concave_face(coords, np.zeros(3), Z, RIM), Z)   # and 16.0 still works
+
+
+def test_the_fraction_floor_keeps_the_band_wide_on_a_structure_solid_to_the_axis():
+    """Pins the `_AXIS_BAND` floor in the near-axis band, which the anchoring alone does not.
+
+    The anchored term is the innermost atom plus the pad. On a structure with atoms at r = 0 - a
+    constructed oracle, or a shell genuinely plugged on the axis - that is 2.0 A, while the fraction
+    gives 4.00 A at a 16 A funnel. ORACLE: a plug at 0.2 x RIM = 3.2 A sits between the two, so it is
+    read only if the floor is kept, and it is placed high enough to invert the bowl's own answer. With
+    the floor dropped the band stops at 2.0 A, the plug is unread, and the answer stays +z.
+    """
+    from bmcpore.rosetta.geometry import _AXIS_BAND, _AXIS_PAD
+
+    base = bowl()
+    assert np.linalg.norm(base[:, :2], axis=1).min() == 0.0      # solid to the axis
+    inner = 0.2 * RIM
+    assert _AXIS_PAD < inner < _AXIS_BAND * RIM                  # between the two terms of the max()
+    theta = np.linspace(0.0, 2 * math.pi, 40, endpoint=False)
+    plug = np.column_stack([inner * np.cos(theta), inner * np.sin(theta), np.full(40, 80.0)])
+    assert np.allclose(concave_face(np.vstack([base, plug]), np.zeros(3), Z, RIM), -Z)
+
+
+def test_bands_that_exactly_meet_are_no_data():
+    """The overlap refusal is `>=`, and this is the case that distinguishes it from `>`.
+
+    ORACLE: written-out rings. The lining sits at r = 4.0, so the anchored band reaches 6.0 A, and a
+    funnel radius of 8.0 puts the rim band's inner edge at 0.75 x 8.0 = 6.0 A exactly. The two bands
+    meet at a single radius: there is no funnel between them, so there is no recession to compare and
+    the answer is no data. A strict `>` would measure a face from two touching bands instead.
+    """
+    theta = np.linspace(0.0, 2 * math.pi, 24, endpoint=False)
+
+    def ring(radius, height):
+        return np.column_stack([radius * np.cos(theta), radius * np.sin(theta),
+                                np.full(len(theta), height)])
+
+    coords = np.vstack([ring(4.0, 2.0), ring(4.0, -2.0), ring(8.0, 9.0), ring(8.0, -3.0)])
+    assert np.isnan(concave_face(coords, np.zeros(3), Z, 8.0)).all()
+    # Nudging the funnel radius so the bands separate gives an answer again, so the test above is
+    # about the equality and not about these coordinates being unmeasurable.
+    assert np.isfinite(concave_face(coords, np.zeros(3), Z, 8.5)).all()
