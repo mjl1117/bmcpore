@@ -17,6 +17,7 @@ The package. Modules are split by responsibility; the pipeline stages that compo
 | `validation.py` | Published residue claims and the evidence tag for each |
 | `numbering.py` | The one rule for when a residue answers to a plain author number (no insertion code), shared by the pose lookup and the chain-content check |
 | `structure.py` | Fetching the RCSB assembly, cleaning it to protein-only chains, verifying them against the config, and reverting crystallised mutations through the scoring primitive |
+| `scan.py` | What gets computed, with no PyRosetta: variant enumeration, the primary and screen tiers, and the promotion rule against the screen's measured trial spread |
 | `ligands.py` | PubChem 3D record fetch, SDF to molfile, and the seam that runs the user's own `molfile_to_params.py`. Vendors no Rosetta file |
 | `io/` | Idempotence and resume helpers |
 | `rosetta/` | The Rosetta scoring protocol and the PyRosetta-backed scoring and docking modules |

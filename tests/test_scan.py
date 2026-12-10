@@ -1,0 +1,178 @@
+"""Variant enumeration, tier assignment and the promotion rule. Pure: needs no PyRosetta."""
+from __future__ import annotations
+
+import pytest
+
+from bmcpore.config import TIER_POSITION_SETS, DockingCfg, TierCfg
+from bmcpore.scan import (
+    TierPlan,
+    Variant,
+    assign_tiers,
+    enumerate_variants,
+    resolve_positions,
+    should_promote,
+    spread_is_degenerate,
+)
+
+NAN = float("nan")
+
+
+def _cfg(tiers=None):
+    tiers = tiers or {
+        "primary": TierCfg("pore", "all", 100),
+        "screen": TierCfg("selected_minus_pore", ["12PD"], 25),
+    }
+    return DockingCfg(
+        pore_constraint_residues=[38, 42], constraint_distance=5.0, constraint_stdev=1.0,
+        constraint_weight=10.0, translation_range=2.0, rotation_range=45.0, mc_kt=1.0,
+        tiers=tiers, promote=True,
+    )
+
+
+def test_enumeration_excludes_the_wild_type_residue():
+    vs = enumerate_variants([40], {40: "S"})
+    assert len(vs) == 19 and all(v.mut_aa != "S" for v in vs)
+    assert all(v == Variant(40, "S", v.mut_aa) for v in vs)
+
+
+def test_enumeration_covers_each_position_once_even_when_listed_twice():
+    vs = enumerate_variants([40, 41, 40], {40: "S", 41: "G"})
+    assert len(vs) == 38
+    assert len({(v.residue_num, v.mut_aa) for v in vs}) == 38
+
+
+def test_enumeration_of_no_positions_is_empty():
+    assert enumerate_variants([], {}) == []
+
+
+def test_enumeration_refuses_a_position_with_no_known_wild_type():
+    with pytest.raises(KeyError, match="41"):
+        enumerate_variants([41], {40: "S"})
+
+
+def test_enumeration_refuses_a_nonstandard_wild_type():
+    with pytest.raises(ValueError, match="standard"):
+        enumerate_variants([40], {40: "X"})
+
+
+def test_selected_minus_pore_removes_the_pore_positions():
+    assert resolve_positions("selected_minus_pore", pore=[37, 40], selected=[37, 40, 55]) == [55]
+
+
+def test_each_position_set_resolves_to_its_own_positions():
+    pore, selected = [40, 37], [55, 37, 79]
+    assert resolve_positions("pore", pore, selected) == [37, 40]
+    assert resolve_positions("selected", pore, selected) == [37, 55, 79]
+    assert resolve_positions("all", pore, selected) == [37, 40, 55, 79]
+
+
+def test_every_name_the_config_allows_resolves():
+    for name in TIER_POSITION_SETS:
+        resolve_positions(name, [1], [2])
+
+
+def test_an_unknown_position_set_is_refused_not_resolved_to_nothing():
+    with pytest.raises(ValueError, match="unknown position set 'core'"):
+        resolve_positions("core", [1], [2])
+
+
+def test_the_two_tiers_partition_the_selected_positions_without_overlap():
+    plans = assign_tiers(_cfg(), pore=[37, 40], selected=[37, 40, 55, 79])
+    assert set(plans["primary"].positions) == {37, 40}
+    assert set(plans["screen"].positions) == {55, 79}
+    assert not set(plans["primary"].positions) & set(plans["screen"].positions)
+
+
+def test_a_pore_position_that_selection_did_not_pick_is_still_primary_and_never_screened():
+    plans = assign_tiers(_cfg(), pore=[37, 40], selected=[40, 55])
+    assert plans["primary"].positions == [37, 40]
+    assert plans["screen"].positions == [55]
+
+
+def test_the_scanned_pore_positions_are_used_not_the_restraint_anchors():
+    # pore_constraint_residues is [38, 42]; neither may leak into either tier.
+    plans = assign_tiers(_cfg(), pore=[37, 40], selected=[37, 40, 55])
+    assert plans["primary"].positions == [37, 40]
+    assert 38 not in plans["screen"].positions and 42 not in plans["screen"].positions
+
+
+def test_tier_plans_carry_the_configured_ligands_and_depth():
+    plans = assign_tiers(_cfg(), pore=[37], selected=[55])
+    assert plans["primary"] == TierPlan("primary", [37], "all", 100)
+    assert plans["screen"] == TierPlan("screen", [55], ["12PD"], 25)
+
+
+def test_empty_selection_leaves_the_screen_tier_present_and_empty():
+    plans = assign_tiers(_cfg(), pore=[37, 40], selected=[])
+    assert plans["primary"].positions == [37, 40]
+    assert plans["screen"].positions == []
+
+
+def test_empty_pore_sends_every_selected_position_to_the_screen():
+    plans = assign_tiers(_cfg(), pore=[], selected=[55, 79])
+    assert plans["primary"].positions == []
+    assert plans["screen"].positions == [55, 79]
+
+
+def test_two_tiers_claiming_one_position_are_refused():
+    cfg = _cfg({"a": TierCfg("pore", "all", 100), "b": TierCfg("selected", "all", 25)})
+    with pytest.raises(ValueError, match="position 37"):
+        assign_tiers(cfg, pore=[37], selected=[37, 55])
+
+
+def test_promotion_requires_exceeding_the_measured_spread_not_a_fixed_threshold():
+    # best variant 2.0 below WT, spread 3.0 -> inside noise, not promoted
+    assert should_promote(wt_dg=-5.0, variant_dgs=[-7.0, -4.0], trial_spread=3.0) is False
+    # same difference, spread 0.5 -> outside noise, promoted
+    assert should_promote(wt_dg=-5.0, variant_dgs=[-7.0, -4.0], trial_spread=0.5) is True
+
+
+def test_promotion_scales_with_the_spread_at_any_magnitude():
+    # a hard-coded cutoff cannot satisfy both: 0.02 promotes at spread 0.01 and not at 0.05
+    assert should_promote(-5.0, [-5.02], 0.01) is True
+    assert should_promote(-5.0, [-5.02], 0.05) is False
+    assert should_promote(-5.0, [-45.0], 39.0) is True
+    assert should_promote(-5.0, [-45.0], 41.0) is False
+
+
+def test_an_effect_equal_to_the_spread_is_inside_the_noise():
+    assert should_promote(wt_dg=-5.0, variant_dgs=[-7.0], trial_spread=2.0) is False
+
+
+def test_the_largest_effect_decides_in_either_direction():
+    # the worsening variant (+4) is the largest effect; the improving one (-1) is not
+    assert should_promote(-5.0, [-6.0, -1.0], 3.0) is True
+    assert should_promote(-5.0, [-6.0, -4.5], 3.0) is False
+
+
+def test_promotion_is_refused_when_the_spread_is_unknown():
+    assert should_promote(wt_dg=-5.0, variant_dgs=[-99.0], trial_spread=float("nan")) is False
+
+
+def test_promotion_is_refused_without_a_wild_type_or_any_variant_energy():
+    assert should_promote(NAN, [-99.0], 0.5) is False
+    assert should_promote(-5.0, [], 0.5) is False
+    assert should_promote(-5.0, [NAN, NAN], 0.5) is False
+
+
+def test_a_variant_without_data_neither_promotes_nor_blocks_the_others():
+    assert should_promote(-5.0, [NAN], 0.5) is False
+    assert should_promote(-5.0, [NAN, -7.0], 0.5) is True
+
+
+def test_a_negative_spread_is_refused():
+    with pytest.raises(ValueError, match="negative"):
+        should_promote(-5.0, [-7.0], -0.1)
+
+
+def test_a_measured_zero_spread_promotes_any_nonzero_effect_and_only_that():
+    # Decision on the record (ruling U1): 0.0 is a real measured zero, not "no data".
+    assert should_promote(-5.0, [-5.001], 0.0) is True
+    assert should_promote(-5.0, [-5.0, -5.0], 0.0) is False
+
+
+def test_a_zero_spread_is_reported_degenerate_and_nothing_else_is():
+    assert spread_is_degenerate(0.0) is True
+    assert spread_is_degenerate(0.001) is False
+    assert spread_is_degenerate(NAN) is False
+    assert spread_is_degenerate(-0.5) is False
