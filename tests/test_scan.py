@@ -117,8 +117,9 @@ def test_the_scanned_pore_positions_are_used_not_the_restraint_anchors():
 
 def test_tier_plans_carry_the_configured_ligands_and_depth():
     plans = assign_tiers(_cfg(), pore=[37], selected=[55])
-    assert plans["primary"] == TierPlan("primary", [37], "all", 100)
-    assert plans["screen"] == TierPlan("screen", [55], ["12PD"], 25)
+    # `site` is the resolved one: neither tier names a site, so both take DockingCfg.mode, "pore".
+    assert plans["primary"] == TierPlan("primary", [37], "all", 100, "pore")
+    assert plans["screen"] == TierPlan("screen", [55], ["12PD"], 25, "pore")
 
 
 def test_empty_selection_leaves_the_screen_tier_present_and_empty():
@@ -147,10 +148,57 @@ def test_empty_pore_sends_every_selected_position_to_the_screen():
     assert plans["screen"].positions == [55, 79]
 
 
-def test_two_tiers_claiming_one_position_are_refused():
+def test_two_site_less_tiers_claiming_one_position_are_still_refused():
+    """The guard that existed before ownership was keyed on (position, site), unchanged.
+
+    Neither tier names a site, so both resolve to ``DockingCfg.mode`` and collide. Widening an
+    ownership key is how a double-ownership guard quietly stops firing, so this is pinned for the
+    site-less case specifically -- which is every tier in both shipped configs, and the only case a
+    consumer that knows nothing about sites can produce.
+    """
     cfg = _cfg({"a": TierCfg("pore", "all", 100), "b": TierCfg("selected", "all", 25)})
+    assert cfg.tiers["a"].site is None and cfg.tiers["b"].site is None
     with pytest.raises(ValueError, match="position 37"):
         assign_tiers(cfg, pore=[37], selected=[37, 55])
+
+
+def test_two_tiers_claiming_one_position_at_the_same_named_site_are_refused():
+    cfg = _cfg({"a": TierCfg("pore", "all", 100, "funnel"),
+                "b": TierCfg("selected", "all", 25, "funnel")})
+    with pytest.raises(ValueError, match="position 37.*at site 'funnel'"):
+        assign_tiers(cfg, pore=[37], selected=[37, 55])
+
+
+def test_a_named_site_equal_to_the_mode_still_collides_with_a_site_less_tier():
+    """The hole a raw `None` in the key would leave: `site: pore` under `mode: pore` is one site."""
+    cfg = _cfg({"a": TierCfg("pore", "all", 100, "pore"), "b": TierCfg("selected", "all", 25)})
+    assert cfg.mode == "pore"
+    with pytest.raises(ValueError, match="position 37"):
+        assign_tiers(cfg, pore=[37], selected=[37, 55])
+
+
+def test_one_position_may_be_claimed_by_two_tiers_at_two_different_sites():
+    """Not duplication: the pore question and the blind question, asked of the same variant.
+
+    Each tier keeps its own depth, which is the reason design 5.3 makes the unconstrained mode a tier
+    rather than a site folded into an existing one.
+    """
+    cfg = _cfg({"near": TierCfg("pore", "all", 100, "pore"),
+                "blind": TierCfg("pore", ["12PD"], 400, "unconstrained")})
+    plans = assign_tiers(cfg, pore=[37, 40], selected=[37, 40])
+    assert plans["near"] == TierPlan("near", [37, 40], "all", 100, "pore")
+    assert plans["blind"] == TierPlan("blind", [37, 40], ["12PD"], 400, "unconstrained")
+
+
+def test_the_regimes_mode_is_what_a_site_less_tier_resolves_to():
+    cfg = _cfg({"only": TierCfg("pore", "all", 100)})
+    assert assign_tiers(cfg, pore=[37], selected=[37])["only"].site == "pore"
+    funnel = DockingCfg(
+        pore_constraint_residues=[37, 38, 39, 40, 41], constraint_distance=5.0, constraint_stdev=1.0,
+        constraint_weight=10.0, translation_range=2.0, rotation_range=45.0, mc_kt=1.0,
+        tiers={"only": TierCfg("pore", "all", 100)}, promote=True, mode="funnel",
+    )
+    assert assign_tiers(funnel, pore=[37], selected=[37])["only"].site == "funnel"
 
 
 def test_promotion_requires_exceeding_the_measured_spread_not_a_fixed_threshold():

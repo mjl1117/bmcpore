@@ -107,6 +107,20 @@ class TierCfg:
     positions: str                 # one of TIER_POSITION_SETS
     ligands: str | list[str]       # "all" or an explicit list of ligand names
     n_trajectories: int
+    # Which question THIS tier asks: one of DOCK_MODES, or `None` to take `DockingCfg.mode`.
+    #
+    # Per tier and not only per regime, because the three modes have different sampling needs: with no
+    # restraint the unconstrained mode must find a site by searching, so it needs far more trajectories
+    # per variant than the pore mode (design 5.3). A single regime-wide mode would force a campaign to
+    # ask one question, and a per-tier LIST of sites would make every site on a tier share that tier's
+    # one trajectory budget - which is the whole reason the unconstrained mode is a tier of its own.
+    # One site per tier, with its own depth, is what expresses that.
+    #
+    # `None` rather than a default of "pore": `None` means "whatever the regime asks", so a config that
+    # sets `docking.mode` and no tier sites still asks one question everywhere, as it did before tiers
+    # could carry a site. `assign_tiers` resolves `None` to `DockingCfg.mode` BEFORE deciding who owns a
+    # position, so two site-less tiers over one position still collide, as they always have.
+    site: str | None = None
 
 
 @dataclass(frozen=True)
@@ -400,4 +414,9 @@ def _validate(cfg: RegimeConfig) -> None:
         if tier.positions not in TIER_POSITION_SETS:
             raise ConfigError(
                 f"docking.tiers.{name}.positions: {tier.positions!r} is not one of {list(TIER_POSITION_SETS)}"
+            )
+        if tier.site is not None and tier.site not in DOCK_MODES:
+            raise ConfigError(
+                f"docking.tiers.{name}.site: {tier.site!r} is not one of {list(DOCK_MODES)} "
+                f"(omit it to take docking.mode)"
             )

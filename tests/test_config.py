@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bmcpore.config import ConfigError, load_config
+from bmcpore.config import DOCK_MODES, ConfigError, load_config
 
 from .conftest import CONFIGS
 
@@ -427,6 +427,26 @@ def test_rosetta_defaults_apply_when_the_new_keys_are_omitted(tmp_path):
     c = load_config(_write(tmp_path, MINIMAL))
     assert (c.rosetta.n_trials, c.rosetta.backbone_minimization) == (20, True)
     assert (c.rosetta.clash_fa_rep_fraction, c.rosetta.seed) == (0.5, 2026)
+
+
+def test_a_tier_site_must_be_a_dock_mode_and_is_optional(tmp_path):
+    """A tier may name its own question; omitting it means "whatever `docking.mode` asks"."""
+    for mode in DOCK_MODES:
+        tiers = {"t": {"positions": "pore", "ligands": "all", "n_trajectories": 1, "site": mode}}
+        ok = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
+        assert load_config(_write(tmp_path, ok)).docking.tiers["t"].site == mode
+    tiers = {"t": {"positions": "pore", "ligands": "all", "n_trajectories": 1, "site": "pour"}}
+    bad = {**MINIMAL, "docking": {**MINIMAL["docking"], "tiers": tiers}}
+    with pytest.raises(ConfigError, match=r"tiers\.t\.site"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_the_shipped_tiers_name_no_site_so_both_regimes_ask_their_configured_mode(tmp_path):
+    """A config written before tiers could carry a site still asks one question everywhere."""
+    for name in ("pdua.yaml", "pduj.yaml"):
+        cfg = load_config(CONFIGS / name)
+        assert all(t.site is None for t in cfg.docking.tiers.values())
+        assert cfg.docking.mode in DOCK_MODES
 
 
 def test_tier_ligands_must_be_a_string_or_a_list_of_strings(tmp_path):

@@ -129,6 +129,7 @@ from bmcpore.stages.s06_prepare_structure import STAGE as PREPARED_STAGE
 STAGE = "09_dock_ligands"
 OUTPUT = "docking.csv"
 SELECTIVITY_OUTPUT = "docking_selectivity.csv"
+GEOMETRY_OUTPUT = "docking_geometry.csv"
 
 #: The tier a promotion redocks into, and the only tier that is not a screen.
 PRIMARY_TIER = "primary"
@@ -146,13 +147,21 @@ SELECTIVITY_COLUMNS = [
     "residue_num", "ref_aa", "mut_aa", "site", "tier", "promoted", "d_12pd_minus_pra",
     "d_12pd_minus_prp",
 ]
+#: ``docking_geometry.csv``: the pore's own aperture per variant, keyed on (residue_num, mut_aa).
+#: Its own table rather than a column on ``docking.csv``, because the aperture is a property of the
+#: variant's protein and not of the ligand or the site: as a column it would be one number repeated
+#: across the nine rows a variant has, and a repeated number is a number that can disagree with
+#: itself. Whether a substitution opens or closes the constriction is the mechanism the project
+#: argues about, so it earns a table.
+GEOMETRY_COLUMNS = ["residue_num", "ref_aa", "mut_aa", "pore_diameter"]
 _KEY = ("residue_num", "mut_aa", "ligand", "tier")
 
-#: The checkpoint's fields: the table's, plus the screened trial spread. The spread is resumable
+#: The checkpoint's fields: the table's, plus the screened trial spread and the pore aperture. Both
+#: are resumable STATE as well as (for the aperture) a second table's content. The spread is resumable
 #: STATE, not output: the promotion rule is gated on it (design 9), so a resumed campaign has to be
 #: able to decide a promotion without redocking the screen, and the brief's table schema has no
 #: column for it. ``_write_table`` writes ``COLUMNS`` and drops the rest.
-_CHECKPOINT_COLUMNS = [*COLUMNS, "trial_spread"]
+_CHECKPOINT_COLUMNS = [*COLUMNS, "trial_spread", "pore_diameter"]
 
 #: The three ligands the selectivity contrast is about, and the order the differences are taken in.
 #: A regime whose ligands do not include one of these gets an empty (NaN) contrast for it rather than
@@ -160,11 +169,13 @@ _CHECKPOINT_COLUMNS = [*COLUMNS, "trial_spread"]
 CONTRAST_LIGANDS = ("12PD", "PRA", "PRP")
 
 
-class MissingUpstreamOutput(SystemExit):
+class MissingUpstreamOutput(FileNotFoundError):
     """An upstream stage's output this stage needs is not on disk, so there is nothing to dock.
 
-    ``SystemExit`` rather than ``FileNotFoundError``: the one thing worse than stopping here is
-    carrying on with an empty plan and writing a table that looks like a finished campaign.
+    ``FileNotFoundError``, the same as stage 08 raises for the same condition, so the CLI reduces it
+    to its one uniform error line and ``--traceback`` still works: ``cli._STAGE_ERRORS`` catches
+    ``OSError``, and a ``SystemExit`` would have slipped past both. The message names the scope and
+    the command to run, which is the part that is actually useful at a prompt.
     """
 
 
@@ -208,8 +219,12 @@ def _optional(x: int | bool | None) -> str:
     return "" if x is None else str(x)
 
 
-def _row(job: DockJob, result: DockResult) -> dict:
-    """One table row, every field a string. Pure."""
+def _row(job: DockJob, result: DockResult, pore_diameter: float) -> dict:
+    """One checkpoint row, every field a string. Pure.
+
+    ``pore_diameter`` is the variant's, not the row's: every row of one variant carries the same
+    measurement, and :func:`geometry_rows` refuses a variant whose rows disagree about it.
+    """
     return {
         "residue_num": job.residue_num,
         "ref_aa": job.ref_aa,
@@ -226,6 +241,7 @@ def _row(job: DockJob, result: DockResult) -> dict:
         "contacts": _optional(result.contacts),
         "n_trajectories": len(usable_trials(result.trajectories)),
         "trial_spread": _cell(trial_spread(result.trajectories)),
+        "pore_diameter": _cell(pore_diameter),
     }
 
 
@@ -237,14 +253,16 @@ def _float(text: str) -> float:
 # ── the plan ──────────────────────────────────────────────────────────────────────────────────────
 
 def tier_sites(cfg: RegimeConfig, tier_name: str) -> list[str]:
-    """The sites ``tier_name`` docks its positions at.
+    """The site ``tier_name`` docks its positions at, as a one-element list.
 
-    ``cfg.docking.mode`` is the default for a tier that does not say otherwise, and no tier can say
-    otherwise today: ``TierCfg`` has no site field. So this is where ``docking.mode`` is consumed,
-    and switching the question a whole campaign asks is one config key.
+    The tier's own ``site`` when it names one, else ``cfg.docking.mode``. That default is where
+    ``docking.mode`` is consumed: before this stage existed nothing read it. A list of one, rather
+    than a bare string, because the table is one row per variant per ligand per SITE and the caller
+    loops over sites; a tier that wanted two sites would be two tiers with two trajectory budgets,
+    which is what :func:`bmcpore.scan.assign_tiers` now permits.
     """
-    del tier_name  # no per-tier override exists yet; see the module docstring
-    return [cfg.docking.mode]
+    tier = cfg.docking.tiers[tier_name]
+    return [tier.site if tier.site is not None else cfg.docking.mode]
 
 
 def _ligands_of(cfg: RegimeConfig, tier) -> list[str]:
@@ -371,12 +389,13 @@ def _params(cfg: RegimeConfig, scope: str, jobs: list[DockJob], promote_allowed:
 
 def _stale_reason(io: StageIO, params: dict, inputs: list[Path]) -> str | None:
     """``None`` when both tables, every input and the manifest agree, else why not."""
-    out, sel = io.out_dir / OUTPUT, io.out_dir / SELECTIVITY_OUTPUT
-    if not out.exists() or not sel.exists():
+    out = io.out_dir / OUTPUT
+    others = [io.out_dir / SELECTIVITY_OUTPUT, io.out_dir / GEOMETRY_OUTPUT]
+    if not out.exists() or any(not p.exists() for p in others):
         return "output missing"
     if any(not p.exists() for p in inputs):
         return "an input is missing"
-    if not is_current(out, inputs, params, {}, outputs=[out, sel]):
+    if not is_current(out, inputs, params, {}, outputs=[out, *others]):
         return "an output, an input or the parameters changed"
     return None
 
@@ -468,6 +487,30 @@ def _load_pose(pose_path: Path, params_path: Path, protocol: ScoreProtocol, cfg:
     return pose, ligand_resnum
 
 
+def _measure_geometry(pose, ligand_resnum: int, cfg: RegimeConfig) -> float:
+    """The pore's aperture in this pose: :func:`bmcpore.rosetta.geometry.pore_diameter` of the lining.
+
+    The lining is every heavy atom of ``docking.pore_constraint_residues`` in every protein chain of
+    the ring -- the residues the pore restraint is anchored on, which are the residues that bound the
+    constriction. A centre-to-centre aperture with no van der Waals radius subtracted, as that
+    function documents: it compares variants with each other and is wider than the space a metabolite
+    actually has. An empty lining is NaN, never 0.0, and a 0.0 is a real lining atom on the axis.
+    """
+    import numpy as np  # noqa: PLC0415 - kept beside the only use, as the pyrosetta helpers are
+
+    from bmcpore.rosetta.docking import _protein_chains, _residue_coords, pose_pore_frame  # noqa: PLC0415
+    from bmcpore.rosetta.geometry import pore_diameter  # noqa: PLC0415
+    from bmcpore.rosetta.variants import find_equivalent_residues  # noqa: PLC0415
+
+    centroid, axis, _ = pose_pore_frame(pose, cfg.docking, ligand_resnum)
+    chains = _protein_chains(pose, ligand_resnum)
+    lining = [r for num in cfg.docking.pore_constraint_residues
+              for r in find_equivalent_residues(pose, num, chains)]
+    coords = (np.vstack([_residue_coords(pose, r) for r in lining]) if lining
+              else np.empty((0, 3), dtype=float))
+    return pore_diameter(coords, centroid, axis)
+
+
 def _write_table(path: Path, rows: list[dict], columns: list[str]) -> None:
     """A table, atomically. Checkpoint strings are written as they are, so an empty field stays empty."""
     tmp = path.with_name(path.name + ".tmp")
@@ -549,22 +592,46 @@ def selectivity_rows(rows: list[dict]) -> list[dict]:
     return out
 
 
+def geometry_rows(rows: list[dict]) -> list[dict]:
+    """The aperture table: one row per variant, in table order. Pure.
+
+    Refuses a variant whose rows disagree about the aperture. They cannot, because it is measured
+    once per variant and copied; a disagreement would mean two different structures were docked under
+    one variant's name, which is the thing the checkpoint's sidecar exists to prevent and worth
+    failing on rather than picking a winner.
+    """
+    seen: dict[tuple, str] = {}
+    for row in rows:
+        key = (int(row["residue_num"]), row["ref_aa"], row["mut_aa"])
+        if key in seen and seen[key] != row["pore_diameter"]:
+            raise RuntimeError(
+                f"{STAGE}: variant {row['ref_aa']}{row['residue_num']}{row['mut_aa']} has two "
+                f"different pore diameters ({seen[key]!r} and {row['pore_diameter']!r}); its rows "
+                f"did not come from one structure"
+            )
+        seen.setdefault(key, row["pore_diameter"])
+    return [{"residue_num": pos, "ref_aa": ref, "mut_aa": mut, "pore_diameter": diameter}
+            for (pos, ref, mut), diameter in seen.items()]
+
+
 # ── the stage ─────────────────────────────────────────────────────────────────────────────────────
 
 def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
         dock: Callable = dock_variant, load_pose: Callable = _load_pose,
+        measure_geometry: Callable = _measure_geometry,
         allow_promotion_on_degenerate_spread: bool = False) -> StageResult:
     """Dock the tiered plan; no-op when current. See ``bmcpore.stages`` for ``io``.
 
-    ``dock`` and ``load_pose`` are the PyRosetta seams: production passes nothing and gets the real
-    ones, and the stage logic is tested through fakes. ``dock`` is called exactly as
-    :func:`bmcpore.rosetta.docking.dock_variant` is.
+    ``dock``, ``load_pose`` and ``measure_geometry`` are the PyRosetta seams: production passes
+    nothing and gets the real ones, and the stage logic is tested through fakes. ``dock`` is called
+    exactly as :func:`bmcpore.rosetta.docking.dock_variant` is.
 
     ``allow_promotion_on_degenerate_spread`` permits a promotion decided against a spread of exactly
     0.0, i.e. against sampling that did not explore. It is off by default and the name is the whole
     of its documentation: nothing else changes with it.
     """
-    out, sel_out = io.out_dir / OUTPUT, io.out_dir / SELECTIVITY_OUTPUT
+    out = io.out_dir / OUTPUT
+    sel_out, geom_out = io.out_dir / SELECTIVITY_OUTPUT, io.out_dir / GEOMETRY_OUTPUT
     prepared = io.out_dir / PREPARED
     if not prepared.exists():
         if io.dry_run:
@@ -598,14 +665,14 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
                         "n_trajectories": plan.n_trajectories, "sites": tier_sites(cfg, name)}
                  for name, plan in plans.items()}
     if reason is None:
-        return StageResult(STAGE, [out, sel_out], skipped=True,
+        return StageResult(STAGE, [out, sel_out, geom_out], skipped=True,
                            meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
                                  "dry_run": io.dry_run, "would_run": False, **absent})
     if io.dry_run:
         return StageResult(STAGE, [], skipped=False,
                            meta={"dry_run": True, "would_run": True, "rerun_reason": reason,
                                  "scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
-                                 "would_write": [str(out), str(sel_out)], **absent})
+                                 "would_write": [str(out), str(sel_out), str(geom_out)], **absent})
 
     expected = json.loads(json.dumps({
         "scope": scope, "protocol": _protocol_dict(protocol), "docking": _docking_dict(cfg),
@@ -617,6 +684,7 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     invalidate(out)
     out.unlink(missing_ok=True)
     sel_out.unlink(missing_ok=True)
+    geom_out.unlink(missing_ok=True)
 
     # One pose in memory at a time. Each (cached pose, ligand) pair is docked once, and the job order
     # below visits them one after another, so a one-entry cache is the whole of the saving a larger
@@ -630,14 +698,24 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
             loaded.clear()
             loaded[cache_key] = load_pose(pose_path, _params_path(io, job.ligand), protocol, cfg)
         pose, ligand_resnum = loaded[cache_key]
+        variant = (job.residue_num, job.mut_aa)
+        if variant not in diameters:
+            # Once per variant, not once per row: the aperture is the protein's, and the ligand that
+            # is about to be docked into this pose cannot change it.
+            diameters[variant] = measure_geometry(pose, ligand_resnum, cfg)
         result = dock(pose, ligand_resnum, cfg.docking, protocol, job.n_trajectories, job.site)
-        row = _row(job, result)
+        row = _row(job, result, diameters[variant])
         cp.append(row)
         rows[job.key] = row
         return row
 
     done = cp.done_keys()
     rows = {(int(r["residue_num"]), r["mut_aa"], r["ligand"], r["tier"]): r for r in cp.rows()}
+    # Resumed state: an aperture already recorded is not measured again. What guarantees it is the
+    # SAME aperture is the sidecar, which hashes every cached pose and discards the checkpoint when
+    # one changes; this line is what keeps a resume from paying for the measurement twice and from
+    # writing a second reading of one variant into its row set.
+    diameters = {(int(r["residue_num"]), r["mut_aa"]): _float(r["pore_diameter"]) for r in cp.rows()}
 
     for job in jobs:
         if job.key not in done:
@@ -649,15 +727,23 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
         if job.key not in done:
             docked(job, _pose_path(io, job.ref_aa, job.residue_num, job.mut_aa))
 
-    table = [r for r in cp.rows() if r["tier"] != WILDTYPE_TIER]
+    every_row = list(cp.rows())
+    table = [r for r in every_row if r["tier"] != WILDTYPE_TIER]
     _write_table(out, table, COLUMNS)
     _write_table(sel_out, selectivity_rows(table), SELECTIVITY_COLUMNS)
-    write_manifest(out, inputs, params, {}, outputs=[out, sel_out])
+    _write_table(geom_out, geometry_rows(table), GEOMETRY_COLUMNS)
+    write_manifest(out, inputs, params, {}, outputs=[out, sel_out, geom_out])
     _discard(io)
-    return StageResult(STAGE, [out, sel_out], skipped=False,
+    # The wild type's own aperture, when a screen tier forced it to be docked: the reference the
+    # variants' apertures are read against. Absent, rather than NaN, when nothing needed it.
+    wt_diameter = next((_float(r["pore_diameter"]) for r in every_row
+                        if r["tier"] == WILDTYPE_TIER), None)
+    return StageResult(STAGE, [out, sel_out, geom_out], skipped=False,
                        meta={"scope": scope, "tiers": tier_meta, "n_jobs": len(jobs),
                              "n_rows": len(table), "n_promoted_rows": len(promoted_jobs),
                              "promotion": promotion, "selected": selected,
+                             **({} if wt_diameter is None or math.isnan(wt_diameter)
+                                else {"wild_type_pore_diameter": wt_diameter}),
                              "dry_run": False, "would_run": True, "rerun_reason": reason, **absent})
 
 

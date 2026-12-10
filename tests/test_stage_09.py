@@ -103,6 +103,23 @@ class FakeDock:
         return DockResult(dg, 4.0 + 0.01 * position, 2.0, True, 0.5, 6, trials)
 
 
+class Geometry:
+    """Stands in for the real ``pore_diameter`` measurement; records every pose it was handed.
+
+    ``6.0 + 0.01 * position`` so every variant of a position shares one aperture and the positions
+    differ, which is what the sidecar's one-row-per-variant shape has to survive.
+    """
+
+    def __init__(self):
+        self.calls = []
+        self.value = {}          # position -> aperture, overriding the formula
+
+    def __call__(self, pose, ligand_resnum, cfg):
+        position = _position_of(pose.label)
+        self.calls.append((pose.label, pose.ligand))
+        return self.value.get(position, 6.0 + 0.01 * position)
+
+
 def make_cfg(mode="pore", promote=True, pore=PORE):
     base = load_config(CONFIGS / "pdua.yaml")
     return dataclasses.replace(
@@ -148,12 +165,14 @@ def world(tmp_path):
         loads.append((pose_path, params_path))
         return SimpleNamespace(label=pose_path.stem, ligand=params_path.stem), 7
 
+    geometry = Geometry()
+
     def run(cfg=None, scope="selected", **kw):
         io_kw = {k: kw.pop(k) for k in ("force", "dry_run") if k in kw}
         return s09.run(cfg or make_cfg(), StageIO(out_dir=out, **io_kw), scope=scope, dock=dock,
-                       load_pose=load_pose, **kw)
+                       load_pose=load_pose, measure_geometry=geometry, **kw)
 
-    return SimpleNamespace(out=out, tmp=tmp_path, dock=dock, loads=loads, run=run)
+    return SimpleNamespace(out=out, tmp=tmp_path, dock=dock, loads=loads, run=run, geometry=geometry)
 
 
 def table(w):
@@ -162,6 +181,10 @@ def table(w):
 
 def selectivity(w):
     return pd.read_csv(w.out / s09.SELECTIVITY_OUTPUT)
+
+
+def geometry(w):
+    return pd.read_csv(w.out / s09.GEOMETRY_OUTPUT)
 
 
 def raw(w, name=s09.OUTPUT):
@@ -212,14 +235,14 @@ def test_selected_is_derived_from_the_stage_08_table_and_not_from_stage_04(world
 
 def test_stage_09_refuses_to_run_before_stage_08(world):
     (world.out / s08.output_for("selected")).unlink()
-    with pytest.raises(SystemExit, match="ddg_scan_selected.csv is missing"):
+    with pytest.raises(FileNotFoundError, match="ddg_scan_selected.csv is missing"):
         world.run()
     assert not (world.out / s09.OUTPUT).exists() and not world.dock.calls
 
 
 def test_the_scope_asked_for_is_the_scope_read(world):
     """A scope whose table is absent is refused by name, rather than falling back to the other one."""
-    with pytest.raises(SystemExit, match="ddg_scan_all.csv is missing"):
+    with pytest.raises(FileNotFoundError, match="ddg_scan_all.csv is missing"):
         world.run(scope="all")
     assert not world.dock.calls
 
@@ -230,7 +253,8 @@ def test_an_empty_screen_tier_is_expected_not_an_error(tmp_path):
     build_inputs(out, rows=[r for r in DDG_ROWS if r[0] != SCREEN])
     dock = FakeDock()
     result = s09.run(make_cfg(), StageIO(out_dir=out), dock=dock,
-                     load_pose=lambda p, q, pr, c: (SimpleNamespace(label=p.stem, ligand=q.stem), 7))
+                     load_pose=lambda p, q, pr, c: (SimpleNamespace(label=p.stem, ligand=q.stem), 7),
+                     measure_geometry=Geometry())
     assert result.meta["tiers"]["screen"]["n_positions"] == 0
     assert result.meta["promotion"] == {}
     df = pd.read_csv(out / s09.OUTPUT)
@@ -464,6 +488,126 @@ def test_a_contrast_is_empty_when_the_ligand_it_needs_produced_no_number():
 
 
 # --------------------------------------------------------------------------------------------
+# The pore aperture sidecar
+# --------------------------------------------------------------------------------------------
+
+def test_the_aperture_is_one_row_per_variant_and_not_a_repeated_column(world):
+    world.run()
+    geom = geometry(world)
+    assert list(geom.columns) == s09.GEOMETRY_COLUMNS
+    assert "pore_diameter" not in s09.COLUMNS          # not a column on the main table
+    # Independently counted: one row per DOCKABLE variant, however many ligands or sites it has.
+    assert len(geom) == len(DOCKABLE)
+    assert list(zip(geom["residue_num"], geom["mut_aa"])) == [(p, m) for p, _, m in DOCKABLE]
+    assert not geom.duplicated(subset=["residue_num", "mut_aa"]).any()
+
+
+def test_the_aperture_is_measured_once_per_variant_not_once_per_row(world):
+    world.run()
+    # Nine primary rows come from three variants, so nine measurements would mean the aperture was
+    # being re-read per ligand -- which is how a repeated column drifts out of step with itself.
+    variants = [c for c in world.geometry.calls if _LABEL.match(c[0])]
+    assert len(variants) == len(DOCKABLE)
+    assert len(table(world)) > len(variants)
+    assert {label for label, _ in variants} == {s08.pose_label(r, p, m) for p, r, m in DOCKABLE}
+    # the one extra measurement is the wild-type assembly the screen is compared against
+    assert [c[0] for c in world.geometry.calls if not _LABEL.match(c[0])] == ["prepared"]
+
+
+def test_the_aperture_values_are_the_measurements_taken(world):
+    world.run()
+    geom = geometry(world).set_index(["residue_num", "mut_aa"])
+    # Independent oracle: the fake's own formula, 6.0 + 0.01 * position, written out here.
+    assert geom.loc[(3, "A"), "pore_diameter"] == pytest.approx(6.03)
+    assert geom.loc[(SCREEN, "E"), "pore_diameter"] == pytest.approx(6.55)
+
+
+def test_a_closed_pore_is_a_measured_zero_and_an_unmeasurable_one_is_empty(world):
+    world.geometry.value[3] = 0.0            # a lining atom on the axis: a real closed pore
+    world.geometry.value[6] = math.nan       # no lining resolved: no data
+    world.run()
+    rows = {(int(r["residue_num"]), r["mut_aa"]): r
+            for r in raw(world, s09.GEOMETRY_OUTPUT)}
+    assert rows[(3, "A")]["pore_diameter"] == "0.0"
+    assert rows[(6, "A")]["pore_diameter"] == ""
+    geom = geometry(world).set_index(["residue_num", "mut_aa"])
+    assert geom.loc[(3, "A"), "pore_diameter"] == 0.0
+    assert pd.isna(geom.loc[(6, "A"), "pore_diameter"])
+
+
+def test_a_variant_whose_rows_disagree_about_the_aperture_is_refused():
+    """Pure: two apertures under one variant's name means two structures, not a number to choose."""
+    def row(ligand, diameter):
+        return {"residue_num": 3, "ref_aa": "S", "mut_aa": "A", "ligand": ligand,
+                "pore_diameter": diameter}
+
+    assert len(s09.geometry_rows([row("12PD", "6.03"), row("PRA", "6.03")])) == 1
+    with pytest.raises(RuntimeError, match="two\\s+different pore diameters"):
+        s09.geometry_rows([row("12PD", "6.03"), row("PRA", "7.00")])
+
+
+def test_the_wild_types_own_aperture_is_reported_when_a_screen_forced_it_to_be_docked(world):
+    """The reference the variants' apertures are read against; absent when nothing needed it."""
+    assert world.run().meta["wild_type_pore_diameter"] == pytest.approx(6.0)
+    assert s09.WILDTYPE_POSITION not in set(geometry(world)["residue_num"])
+    assert "wild_type_pore_diameter" not in world.run(cfg=make_cfg(promote=False), force=True).meta
+
+
+def test_editing_the_aperture_table_reruns_the_stage(world):
+    world.run()
+    assert world.run().skipped is True
+    (world.out / s09.GEOMETRY_OUTPUT).write_text("residue_num\n", encoding="utf-8")
+    assert world.run().skipped is False
+
+
+# --------------------------------------------------------------------------------------------
+# Two sites in one campaign
+# --------------------------------------------------------------------------------------------
+
+def _two_site_cfg():
+    """The pore positions docked twice, at two sites, each tier with its own trajectory budget."""
+    base = make_cfg()
+    tiers = {
+        "primary": dataclasses.replace(base.docking.tiers["primary"], site="pore"),
+        "blind": dataclasses.replace(base.docking.tiers["primary"], site="unconstrained",
+                                     ligands=["12PD"], n_trajectories=400),
+        "screen": base.docking.tiers["screen"],
+    }
+    return dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers=tiers,
+                                                                 promote=False))
+
+
+def test_one_position_can_be_docked_at_two_sites_each_with_its_own_depth(world):
+    """Design 5.3's unconstrained tier: the same positions, no restraint, far more sampling."""
+    world.run(cfg=_two_site_cfg())
+    df = table(world)
+    assert set(df["site"]) == {"pore", "unconstrained"}
+    pore = df.query("site == 'pore' and residue_num == 3")
+    blind = df.query("site == 'unconstrained' and residue_num == 3")
+    assert set(pore["ligand"]) == set(LIGANDS) and set(blind["ligand"]) == {"12PD"}
+    # the budgets are the tiers' own, which a per-tier LIST of sites could not have expressed
+    assert {c["n_trajectories"] for c in world.dock.calls if c["mode"] == "unconstrained"} == {400}
+    assert {c["n_trajectories"] for c in world.dock.calls if c["mode"] == "pore"} == {
+        PRIMARY_DEPTH, SCREEN_DEPTH}
+    # and the aperture is still one row per variant, not one per site
+    assert len(geometry(world)) == len(DOCKABLE)
+
+
+def test_a_contrast_is_computed_inside_each_site_when_both_were_run(world):
+    world.run(cfg=_two_site_cfg())
+    sel = selectivity(world)
+    at = sel.query("residue_num == 3 and mut_aa == 'A'").set_index("site")
+    assert at.loc["pore", "d_12pd_minus_pra"] == pytest.approx(0.1)
+    assert pd.isna(at.loc["unconstrained", "d_12pd_minus_pra"])   # PRA was not docked blind
+
+
+def test_a_tier_without_a_site_takes_docking_mode(world):
+    assert s09.tier_sites(make_cfg(mode="funnel"), "primary") == ["funnel"]
+    assert s09.tier_sites(_two_site_cfg(), "blind") == ["unconstrained"]
+    assert s09.tier_sites(_two_site_cfg(), "screen") == ["pore"]   # no site of its own; mode is pore
+
+
+# --------------------------------------------------------------------------------------------
 # Resumability and currency
 # --------------------------------------------------------------------------------------------
 
@@ -483,6 +627,26 @@ def test_a_killed_run_resumes_without_redocking_what_it_already_did(world):
     # screen variants x the screen's one ligand.
     assert len(table(world)) == 3 * len(LIGANDS) + 2
     assert not (world.out / "docking.checkpoint.csv").exists()
+
+
+def test_a_resumed_run_does_not_re_measure_an_aperture_it_already_recorded(world):
+    """The kill lands mid-variant: S3A has rows for two ligands and none for the third.
+
+    The aperture is checkpoint state, so the resumed run reads S3A's back rather than measuring the
+    pose again. The second half changes what a fresh measurement WOULD return, so a re-measurement
+    would be visible in the table rather than hidden behind an identical number.
+    """
+    world.dock.die_after = 2
+    with pytest.raises(RuntimeError):
+        world.run()
+    assert [c[0] for c in world.geometry.calls] == ["S3A"]
+    world.dock.die_after = None
+    world.geometry.calls.clear()
+    world.geometry.value[3] = 9.99          # only reachable by measuring position 3 again
+    world.run()
+    assert "S3A" not in [c[0] for c in world.geometry.calls]
+    geom = geometry(world).set_index(["residue_num", "mut_aa"])
+    assert geom.loc[(3, "A"), "pore_diameter"] == pytest.approx(6.03)   # the pre-kill measurement
 
 
 def test_a_re_relaxed_pose_discards_the_checkpoint_rather_than_mixing_two_structures(world):
@@ -541,7 +705,7 @@ def test_a_dry_run_before_stage_08_reports_the_block_instead_of_exiting(world):
 
 def test_missing_ligand_params_is_a_refusal_naming_stage_07(world):
     (world.out / "ligands" / "PRP.params").unlink()
-    with pytest.raises(SystemExit, match="PRP.params is missing"):
+    with pytest.raises(FileNotFoundError, match="PRP.params is missing"):
         world.run()
 
 
@@ -613,6 +777,7 @@ def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, tou
                                     clash_fa_rep_fraction=RING_PROTOCOL.clash_fa_rep_fraction,
                                     seed=RING_PROTOCOL.seed))
     ligand_resnum = touching.total_residue()
+    # `measure_geometry` is NOT a fake here: the real pore_diameter path runs on this pose.
     s09.run(cfg, StageIO(out_dir=out),
             load_pose=lambda *a: (touching, ligand_resnum))
     df = pd.read_csv(out / s09.OUTPUT)
@@ -630,3 +795,10 @@ def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, tou
     assert df["min_distance_to_pore"].notna().all() and (df["min_distance_to_pore"] >= 0).all()
     sel = pd.read_csv(out / s09.SELECTIVITY_OUTPUT)
     assert sel["d_12pd_minus_pra"].isna().all()      # PRA was not docked at this tier
+    # The real pore_diameter measurement, run for free on the fixture: its six helices converge to
+    # about 6.7 A from the axis, so a centre-to-centre aperture over the 37-41 lining is positive and
+    # finite. The value is the fixture's geometry and not PduA's, so only that it was measured --
+    # one row per variant, no NaN, no 0.0 -- is asserted.
+    geom = pd.read_csv(out / s09.GEOMETRY_OUTPUT)
+    assert len(geom) == 2 and list(geom["mut_aa"]) == ["A", "W"]
+    assert geom["pore_diameter"].notna().all() and (geom["pore_diameter"] > 0).all()

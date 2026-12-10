@@ -357,6 +357,18 @@ The unconstrained mode is its own tier in the compute budget rather than a ligan
 pore tiers: with no restraint it needs far more sampling per variant to find any site reliably, so
 folding it in would multiply the cost of every tier.
 
+**That required a correction, recorded here because this section asserted something the code could
+not do.** As first written, a tier's position sets were owned exclusively — `assign_tiers` refused
+any position claimed by two tiers — so "the unconstrained mode is its own tier" over the same pore
+positions as the pore tier was unimplementable, and a campaign could only ask one of the three
+questions. Ownership is now keyed on `(position, site)`: docking one position twice at the *same*
+site is still refused as paid-for duplication, while the pore question and the blind question asked
+of one variant are two tiers with two trajectory budgets. A tier carries its own `site`, one of
+`DOCK_MODES`, and omitting it takes `docking.mode`; the site is resolved before ownership is
+decided, so two site-less tiers over one position still collide exactly as they did before. A
+per-tier *list* of sites was rejected: every site on a tier would share that tier's one trajectory
+count, which is the whole reason the unconstrained mode is a separate tier.
+
 ## 6. Config additions
 
 The block below is the shipped `pdua.yaml` shape (PduJ's numbers are PduA's
@@ -384,7 +396,10 @@ docking:
   translation_range: 2.0
   rotation_range: 45.0
   mc_kt: 1.0
-  tiers: {...}                      # see the tier block in the compute-budget section
+  tiers: {...}                      # see the tier block in the compute-budget section; a tier may
+                                    # carry `site: pore|funnel|unconstrained`, and omitting it takes
+                                    # `docking.mode`
+  mode: pore                        # the question a tier that names no site of its own asks
   promote: true
 # Planned for stage 10; not yet in the config schema (load_config rejects unknown keys):
 # mpnn:

@@ -22,12 +22,18 @@ class Variant:
 
 @dataclass(frozen=True)
 class TierPlan:
-    """One tier's work order: which positions, against which ligands, at what depth."""
+    """One tier's work order: which positions, against which ligands, at what depth, at which site.
+
+    ``site`` is RESOLVED: the tier's own site if it names one, else the regime's ``DockingCfg.mode``.
+    A plan therefore always says which of the three questions its trajectories answer, and no consumer
+    has to re-apply the default.
+    """
 
     name: str
     positions: list[int]
     ligands: str | list[str]       # "all" or an explicit list, exactly as the config states it
     n_trajectories: int
+    site: str
 
 
 def enumerate_variants(positions: Sequence[int], ref_aa: Mapping[int, str]) -> list[Variant]:
@@ -68,17 +74,29 @@ def resolve_positions(name: str, pore: Sequence[int], selected: Sequence[int]) -
 def assign_tiers(cfg: DockingCfg, pore: Sequence[int], selected: Sequence[int]) -> dict[str, TierPlan]:
     """One TierPlan per configured tier, keyed by tier name. A tier with no positions is kept, empty.
 
-    Two tiers sharing a position would dock it twice, so that is refused rather than paid for.
+    **Ownership is keyed on (position, site), not on position alone.** Docking one position twice at
+    the SAME site is paid-for duplication and is refused, exactly as before. Docking it at two
+    DIFFERENT sites is not duplication: it is the pore question and the funnel question asked of the
+    same variant, which is what design 5.3 is about, and each tier carries its own trajectory budget
+    because the modes do not need the same amount of sampling.
+
+    The site a tier is judged on is the RESOLVED one -- ``tier.site`` if it names one, else
+    ``cfg.mode``. Resolving before comparing is what keeps the old guard intact and closes the hole a
+    raw ``None`` would leave: two tiers that both omit a site resolve to the same mode and collide,
+    and a tier naming ``"pore"`` collides with a site-less tier under ``mode: pore`` rather than
+    quietly docking the position twice.
     """
     plans: dict[str, TierPlan] = {}
-    owner: dict[int, str] = {}
+    owner: dict[tuple[int, str], str] = {}
     for name, tier in cfg.tiers.items():
         positions = resolve_positions(tier.positions, pore, selected)
+        site = tier.site if tier.site is not None else cfg.mode
         for pos in positions:
-            if pos in owner:
-                raise ValueError(f"position {pos} is in both tier {owner[pos]!r} and tier {name!r}")
-            owner[pos] = name
-        plans[name] = TierPlan(name, positions, tier.ligands, tier.n_trajectories)
+            if (pos, site) in owner:
+                raise ValueError(f"position {pos} is in both tier {owner[(pos, site)]!r} and tier "
+                                 f"{name!r}, both at site {site!r}")
+            owner[(pos, site)] = name
+        plans[name] = TierPlan(name, positions, tier.ligands, tier.n_trajectories, site)
     return plans
 
 
