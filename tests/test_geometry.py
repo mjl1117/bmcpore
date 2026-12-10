@@ -498,13 +498,29 @@ def test_no_numpy_warning_is_emitted_on_the_documented_nonfinite_paths():
         assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([nan, 0, 1]), RIM)).all()
 
 
+def hollow(bowl_coords, pore_radius=4.51):
+    """``bowl_coords`` with every atom inside ``pore_radius`` of the axis removed.
+
+    DELIBERATE INDEPENDENT ORACLE for the regime a solid bowl cannot reach: a real shell is a ring of
+    chains around an OPEN pore, so its innermost atom sits at the pore radius and there is nothing
+    nearer the axis than that. The plain bowl has atoms at r = 0, which is why a near-axis band placed
+    inside the pore radius looked fine in every test and returned NaN on the real primary structure.
+    The default 4.51 A is the author's measurement of 3NGK's innermost backbone atom, so this bowl is
+    hollow to the same radius the shipped funnel_radius of 16.0 A has to cope with.
+
+    The bowl's own opening is unchanged, so the answer is still +z by construction.
+    """
+    coords = np.asarray(bowl_coords, float)
+    return coords[np.linalg.norm(coords[:, :2], axis=1) >= pore_radius]
+
+
 def recessions(coords, funnel_radius=RIM, centroid=None, axis=None):
     """The two recessions the shipped bands give, for quoting magnitudes in a report.
 
     Not an oracle and not asserted against: a restatement of the measure, kept here so the numbers a
     report quotes are the ones the shipped constants produce rather than hand-binned by eye.
     """
-    from bmcpore.rosetta.geometry import _AXIS_BAND, _RIM_BAND
+    from bmcpore.rosetta.geometry import _AXIS_BAND, _AXIS_PAD, _RIM_BAND
 
     centroid = np.zeros(3) if centroid is None else centroid
     axis = Z if axis is None else axis
@@ -512,7 +528,7 @@ def recessions(coords, funnel_radius=RIM, centroid=None, axis=None):
     along = offset @ axis
     radius = np.linalg.norm(offset - np.outer(along, axis), axis=1)
     inside = radius <= funnel_radius
-    near = inside & (radius <= _AXIS_BAND * funnel_radius)
+    near = inside & (radius <= max(_AXIS_BAND * funnel_radius, radius[inside].min() + _AXIS_PAD))
     rim = inside & (radius >= _RIM_BAND * funnel_radius)
     return (float(along[rim].max() - along[near].max()),
             float(along[near].min() - along[rim].min()))
@@ -618,3 +634,46 @@ def test_the_funnel_radius_must_be_positive_and_bounds_what_is_read():
     # A funnel radius so small that the rim band holds nothing is "no data", not an answer from the
     # near-axis band alone.
     assert np.isnan(concave_face(bowl(rim_radius=RIM), np.zeros(3), Z, 0.001)).all()
+
+
+def test_a_bowl_with_an_open_pore_still_has_a_measurable_face():
+    """The real-shell regime: nothing inside the pore radius, as in every hexamer.
+
+    ORACLE: the bowl opens along +z by construction and `hollow` removes only atoms near the axis,
+    which changes no surface the measure reads except the near-axis one. The fraction alone would put
+    the near-axis band at 0.25 x 16.0 = 4.00 A, inside the 4.51 A pore, and select nothing - which is
+    what happened on 3NGK, where this function returned NaN and the funnel mode could not attach.
+    """
+    coords = hollow(bowl())
+    radii = np.linalg.norm(coords[:, :2], axis=1)
+    # The band the fraction alone would use is empty on these coordinates, so this test fails if the
+    # anchoring is removed rather than passing for an unrelated reason.
+    from bmcpore.rosetta.geometry import _AXIS_BAND
+
+    assert not (radii <= _AXIS_BAND * RIM).any()
+    assert radii.min() == pytest.approx(4.51, abs=0.5)
+    assert np.allclose(concave_face(coords, np.zeros(3), Z, RIM), Z)
+
+
+def test_the_near_axis_band_holds_the_pore_lining_and_not_one_stray_atom():
+    # Pins the pad: the band reaches _AXIS_PAD beyond the innermost atom, so it holds the lining
+    # shell. A pad of 0 would leave a single atom deciding the near-axis surface of a real shell.
+    from bmcpore.rosetta.geometry import _AXIS_PAD
+
+    assert _AXIS_PAD == 2.0
+    coords = hollow(bowl())
+    radii = np.linalg.norm(coords[:, :2], axis=1)
+    in_band = (radii <= radii.min() + _AXIS_PAD).sum()
+    assert in_band > 1, "the band holds only the innermost atom, so the pad is doing nothing"
+    # And the band stays a pore band: it does not reach the rim band, or there would be no funnel
+    # between them to measure.
+    assert radii.min() + _AXIS_PAD < 0.75 * RIM
+
+
+def test_a_funnel_radius_too_small_to_separate_the_pore_from_the_rim_is_no_data():
+    # The new NaN path: with the pore lining at 4.51 A and a 7 A funnel radius, the anchored band
+    # (6.51 A) reaches past the rim band (5.25 A) and there is no funnel left between them. NaN, not
+    # a face read off two overlapping bands.
+    coords = hollow(bowl())
+    assert np.isnan(concave_face(coords, np.zeros(3), Z, 7.0)).all()
+    assert np.allclose(concave_face(coords, np.zeros(3), Z, RIM), Z)   # and 16.0 still works

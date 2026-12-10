@@ -52,17 +52,18 @@ CFG = DockingCfg(
     tiers={},
     promote=True,
     mode="pore",
-    # PduA's shipped values (configs/pdua.yaml): a 16 A funnel, and a restraint ball of radius 11.5
-    # centred 12.0 A up the concave face, which contains the throat and clears the mid-plane.
+    # PduA's shipped values (configs/pdua.yaml): a 16 A funnel, and a restraint ball of radius 12.0
+    # centred 13.0 A up the concave face - 4 A of rim clearance, 1 A of mid-plane clearance.
     funnel_radius=16.0,
-    funnel_restraint_radius=11.5,
-    funnel_restraint_offset=12.0,
+    funnel_restraint_radius=12.0,
+    funnel_restraint_offset=13.0,
 )
 
-# Where the pore lysine's NZ sits on 3NGK, as the author measured it: 8.9 A from the axis and 5.0 A
-# along it, above the constriction and inside the funnel mouth. Used below as a CONSTRUCTED POINT -
-# no structure is read for it - because a funnel restraint that excluded the throat would be
-# searching the funnel everywhere except where its chemistry is.
+# A point in the funnel throat, rounded from the author's 3NGK measurement: 8.9 A from the axis and
+# 5.0 A along it, above the constriction and inside the funnel mouth. A CONSTRUCTED POINT - no
+# structure is read for it. It is used to show what a mechanically derived ball misses, NOT as a
+# containment requirement: see `funnel_ball` and tests/test_config.py for why containing the funnel
+# lysine cannot be required.
 THROAT_RADIUS, THROAT_HEIGHT = 8.9, 5.0
 
 Z = np.array([0.0, 0.0, 1.0])
@@ -204,13 +205,13 @@ def test_adding_trajectories_that_agree_lowers_the_measure():
 def test_the_funnel_ball_lies_wholly_inside_the_funnel():
     # ORACLE: in_funnel, which is pinned independently in test_geometry.py against written-out points.
     # Every point of the ball funnel_ball picks, its surface included, must be inside the funnel: the
-    # shipped radius and offset clear the mid-plane by 0.5 A rather than touching it, so unlike the
+    # shipped radius and offset clear the mid-plane by 1.0 A rather than touching it, so unlike the
     # ball this code first used there is no tangent point to except.
     centroid = np.array([1.0, -2.0, 3.0])
     limit = CFG.funnel_radius
     centre, radius = funnel_ball(centroid, Z, CFG.funnel_restraint_radius, CFG.funnel_restraint_offset)
-    assert radius == pytest.approx(11.5)
-    assert np.allclose(centre, centroid + np.array([0.0, 0.0, 12.0]))
+    assert radius == pytest.approx(12.0)
+    assert np.allclose(centre, centroid + np.array([0.0, 0.0, 13.0]))
     rng = np.random.default_rng(0)
     for _ in range(300):
         direction = rng.normal(size=3)
@@ -219,13 +220,13 @@ def test_the_funnel_ball_lies_wholly_inside_the_funnel():
     assert in_funnel(centre - Z * radius, centroid, Z, Z, limit)   # the lowest point of all
 
 
-def test_the_restraint_ball_contains_the_funnel_throat():
-    """The requirement the shipped radius and offset exist to meet, on a constructed point.
+def test_a_mechanically_derived_ball_misses_the_funnel_throat():
+    """Why the ball's radius and offset are configured instead of computed from the funnel radius.
 
-    ORACLE: the throat point, written out, at (r = 8.9, t = +5.0). A ball that excludes it restrains
-    the ligand to the funnel everywhere except the one place the funnel's chemistry is - and the
-    half-the-funnel-radius ball this code first used DOES exclude it, which is why the rejected
-    numbers are asserted here too rather than described in a comment.
+    ORACLE: the throat point, written out, at (r = 8.9, t = +5.0), and Pythagoras. The rejected rule
+    is half the funnel radius centred half the funnel radius up the face; it leaves even this near
+    point outside the ball. The shipped ball covers it - but that is a consequence of covering the
+    mouth, not the requirement, which is why only the rejected arithmetic is asserted as a bound.
     """
     centroid = np.array([4.0, -1.0, 2.0])
     throat = centroid + np.array([THROAT_RADIUS, 0.0, THROAT_HEIGHT])
@@ -246,17 +247,17 @@ def test_the_restraint_ball_clears_the_mid_plane_and_stays_inside_the_funnel():
     assert float(centre @ Z) - radius > 0            # the lowest point is above the mid-plane
     assert radius <= CFG.funnel_radius               # the widest point is inside the funnel
     with pytest.raises(ValueError, match="through it into the constriction"):
-        funnel_ball(np.zeros(3), Z, 11.5, 11.5)
+        funnel_ball(np.zeros(3), Z, 12.0, 12.0)
 
 
 def test_the_funnel_ball_follows_the_face_and_refuses_a_face_or_radius_it_cannot_use():
-    centre, _ = funnel_ball(np.zeros(3), -Z, 11.5, 12.0)
-    assert np.allclose(centre, [0.0, 0.0, -12.0])
+    centre, _ = funnel_ball(np.zeros(3), -Z, 12.0, 13.0)
+    assert np.allclose(centre, [0.0, 0.0, -13.0])
     for bad in (0.0, -4.0):
         with pytest.raises(ValueError, match="radius must be positive"):
             funnel_ball(np.zeros(3), Z, bad, 12.0)
     with pytest.raises(ValueError, match="zero length"):
-        funnel_ball(np.zeros(3), np.zeros(3), 11.5, 12.0)
+        funnel_ball(np.zeros(3), np.zeros(3), 12.0, 13.0)
 
 
 def test_the_trajectory_seeds_come_from_the_protocol_seed_and_nothing_else():

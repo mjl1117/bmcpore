@@ -220,14 +220,30 @@ def funnel_ball(
     given ``radius``. Both come from the config (``funnel_restraint_radius``,
     ``funnel_restraint_offset``) and neither is derived from ``funnel_radius``.
 
-    Why configured rather than a fraction of the funnel radius: the ball has to contain the funnel
-    THROAT and still clear the mid-plane, and no fixed fraction does that at every funnel radius.
-    Half the funnel radius, which this function used to assume, fails on the measured geometry — at
-    PduA's 16 A funnel a ball of radius 8 centred 8 A up the face leaves K37's NZ (8.87 A out, 5.02 A
-    up as measured; 8.9 and 5.0 as the test writes it) 9.36 A from its centre - 9.39 from the rounded
-    point - and so outside the very region the funnel mode exists to search.
-    ``load_config`` checks the two ends of the ball; that the shipped values contain the throat is
-    pinned by test, against a constructed point rather than a structure.
+    What the ball is for: covering the funnel MOUTH above the constriction. It is axis-centred, its
+    lowest point clears the ring's mid-plane, and its widest point stays inside the funnel rim.
+
+    It is NOT required to contain the funnel lysine's side-chain tip, and on PduJ it cannot be. An
+    axis-centred ball containing 5D6V's K36 NZ (12.08 A out, 4.65 A up, the author's measurement)
+    while keeping its lowest point 1.0 A above the mid-plane needs a radius of 21.8 A inside a 20 A
+    funnel; even at a bare 0.5 A clearance it needs 19.66 A, which is 98% of the funnel and confines
+    the ligand to nothing. The lysine charges the volume the ligand is held in and need not be inside
+    the ball; where it falls relative to each regime's ball is a reported property, pinned in
+    ``tests/test_config.py``, not a constraint.
+
+    Why configured rather than a fraction of the funnel radius: the mouth's useful extent is a
+    property of each structure, and a mechanical fraction gets it wrong in a way that looks fine. Half
+    the funnel radius, which this function used to assume, puts a ball of radius 8 centred 8 A up
+    PduA's face, which leaves even the near throat point (8.9 out, 5.0 up) 9.39 A away - outside the
+    region the funnel mode exists to search. ``load_config`` and this function both refuse a ball that
+    crosses the mid-plane or passes the rim.
+
+    Known and deliberate: the ball reaches ``offset + radius`` ABOVE the mid-plane (25 A on PduA, 33 A
+    on PduJ), which is above the shell surface, because nothing here configures the funnel's depth.
+    The restraint's job is to keep the ligand on the concave side and inside the funnel's radius; what
+    keeps it against the protein is the score function, not this ball. A ligand that drifted high into
+    solvent scores no interface and is reported as a non-binder, so this costs sampling rather than
+    correctness - but if the funnel's depth is worth configuring, this is where it would be used.
 
     Rejected alternative, and why this is a ball at all: Rosetta's restraints measure the distance
     between two atoms or between an atom and a point, never the distance to a line, so "within R of

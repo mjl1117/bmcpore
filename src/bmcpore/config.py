@@ -141,15 +141,30 @@ class DockingCfg:
     # values rather than silently handing one regime the other's. Every shipped config sets its own.
     funnel_radius: float = 18.0
     # The ball the funnel restraint holds the ligand inside, both in angstroms: its radius, and how
-    # far along the concave face its centre sits from the ring's mid-plane. Explicit values, not a
-    # fraction of `funnel_radius`: the requirement is that the ball contain the funnel THROAT (the
-    # pore lysine's NZ sits about 8.9 A out and 5.0 A up on 3NGK) while clearing the mid-plane, below
-    # which lies the constriction, and no fixed fraction satisfies that at every funnel radius.
-    # `load_config` checks both ends of it. A ball, rather than a half-space plus a radius, because
-    # Rosetta restraints measure distances to points and not to a line; see
-    # `bmcpore.rosetta.docking.funnel_ball` for the virtual-residue alternative and why it is not used.
-    funnel_restraint_radius: float = 11.5
-    funnel_restraint_offset: float = 12.0
+    # far along the concave face its centre sits from the ring's mid-plane. PER REGIME, like
+    # `funnel_radius` and for the same reason - see each config file.
+    #
+    # What the ball is for: covering the funnel MOUTH above the constriction. Axis-centred, lowest
+    # point clear of the mid-plane (below which the constriction lies), widest point inside the rim.
+    # It is NOT required to contain the funnel lysine's side-chain tip, and it cannot be: on 5D6V that
+    # tip sits 12.08 A out from the axis, and an axis-centred ball containing it while clearing the
+    # mid-plane needs a radius of at least 19.65 A - as wide as the funnel itself, which is no
+    # restraint at all. The lysine charges the volume the ligand is held in; it need not be inside the
+    # ball. Whether it is, is a reported property of each regime (the tests measure it), not a
+    # constraint.
+    #
+    # Shipped radii leave a stated margin rather than being fitted to a measured point: radius =
+    # funnel_radius - 4.0 (a backbone shell's worth of rim clearance, so a rim re-measured 4 A tighter
+    # does not invalidate the ball) and offset = radius + 1.0 (the lowest point 1.0 A above the
+    # mid-plane). The first version of these keys sat 0.21 A inside a rounded measurement of one
+    # structure's lysine, which was too tight to survive re-measuring it.
+    #
+    # `load_config` refuses a ball that crosses the mid-plane or passes the rim; those two refusals
+    # are the hard limits and the margins above are a policy on top of them. A ball, rather than a
+    # half-space plus a radius, because Rosetta restraints measure distances to points and not to a
+    # line; see `bmcpore.rosetta.docking.funnel_ball` for the virtual-residue alternative.
+    funnel_restraint_radius: float = 12.0
+    funnel_restraint_offset: float = 13.0
 
 
 @dataclass(frozen=True)

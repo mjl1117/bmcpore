@@ -33,6 +33,12 @@ _TIE_MARGIN = 1e-9
 # the two ends, and widening either band toward the middle blunts it.
 _AXIS_BAND = 0.25
 _RIM_BAND = 0.75
+# How far out from the innermost in-funnel atom the near-axis band reaches when the fraction above
+# would fall short of the pore itself, in angstroms. A real shell is HOLLOW on the axis: 3NGK's
+# closest backbone atom is 4.51 A out, so 0.25 x 16.0 = 4.00 A selected nothing at all and the
+# funnel mode could not attach on PduA (the author's measurement). 2.0 A is about one backbone
+# shell, so the band holds the pore lining rather than one stray atom.
+_AXIS_PAD = 2.0
 
 
 def pore_axis(ca_coords: np.ndarray, chains: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -180,18 +186,32 @@ def concave_face(
     The criterion, measured and not assumed: the concave face is the axial direction in which the
     surface recedes further as the in-plane radius falls. For each direction along the axis the
     surface is the extreme coordinate along it, taken once in a band near the axis and once in a band
-    at the rim (``_AXIS_BAND``, ``_RIM_BAND``, both fractions of ``funnel_radius``); the recession is
-    how far the surface has fallen back between the two, and the direction with the larger recession
-    is the concave one.
+    at the rim; the recession is how far the surface has fallen back between the two, and the
+    direction with the larger recession is the concave one.
+
+    **The near-axis band cannot be empty on a shell with an open pore, and that is deliberate.** It
+    is ``_AXIS_BAND`` of ``funnel_radius`` OR the innermost in-funnel atom plus ``_AXIS_PAD``,
+    whichever is wider. A fraction alone does not work: a real hexamer is hollow on the axis, so the
+    innermost atom sits at the pore radius and a band inside that radius selects nothing. On 3NGK the
+    fraction gives 4.00 A against an innermost backbone atom at 4.51 A, and this function returned
+    NaN for the primary regime - the funnel mode could not attach at all. Anchoring to the innermost
+    atom is a guarantee rather than a calibration: that atom is always within its own radius plus a
+    non-negative pad, so the band holds at least the pore lining whatever the pore's radius is. The
+    fraction is kept as a floor so a shell that really is solid on the axis (and a constructed oracle
+    that has atoms at r = 0) is measured over a band of real width rather than over one atom.
 
     Magnitudes, and which is which. On the 3NGK-proportioned bowl this module is tested against (16 A
     deep, 16 A rim, 5.8 A thick on the axis and 28 A at the rim) the shipped bands give a concave
     recession of **15.15 A against 3.34 A** on the convex side, a 4.5-fold margin. Those are this
-    code's own output, on constructed coordinates. The real-structure figures quoted elsewhere in this
-    project (a 16 A funnel on 3NGK whose concave surface peaks at t = +15.2 in the 15-18 A band, and
-    a 20 A funnel on 5D6V peaking at +12.7) are the author's measurements on structures that are not
-    committed here; no number in this docstring is this function's output on a real structure, and
-    none should be quoted as if it were.
+    code's own output, on constructed coordinates. The hollow-core oracle - the same bowl with
+    everything inside 4.51 A of the axis removed, which is the regime a real shell is in - gives
+    **13.63 A against 1.44 A**.
+
+    The real-structure figures in this docstring are the author's measurements with this code on
+    assemblies that are NOT committed here, and are labelled where they appear. No number here is
+    this function's output on a real structure inside a test. Two of them are worth having: the
+    funnel radii each regime's config sets (16.0 on 3NGK, 20.0 on 5D6V, each the radius at which that
+    structure's concave surface stops rising), and the faces and recessions below.
 
     **The bands are measured against ``funnel_radius``, not against the widest atom present, and
     atoms beyond ``funnel_radius`` are excluded altogether.** A hexamer's widest point is its lateral
@@ -215,9 +235,22 @@ def concave_face(
     is where the direction is established.
 
     Returns a vector of NaNs ("no data"), never a guessed direction, when the question has no answer
-    from these coordinates: no atoms, a non-finite coordinate, nothing within ``funnel_radius``,
-    either band empty (nothing near the axis to compare the rim with), or the two recessions exactly
-    tied, which is what a flat slab with no funnel on either face gives.
+    from these coordinates: no atoms, a non-finite coordinate, nothing within ``funnel_radius``, the
+    rim band empty (nothing at the funnel's edge to compare the pore with), the two bands overlapping
+    because ``funnel_radius`` is too small to separate a pore lining from a rim, or the two recessions
+    exactly tied, which is what a flat slab with no funnel on either face gives. The empty-band NaN
+    is kept for the case where a band genuinely holds nothing; what changed is that the near-axis band
+    is no longer placed where it is bound to be empty.
+
+    **The two regimes answer differently, and that is the strongest argument for measuring this at
+    all.** On 3NGK the concave face comes back +axis; on 5D6V it comes back -axis. Two homologous
+    hexamers (80.2% identical), opposite answers, and the axis sign a shortcut would have read is an
+    arbitrary convention in each of them, so no rule that read it could be right for both. The
+    recessions behind those two answers, measured by the author on the real assemblies at a 0.45 x
+    funnel_radius calibration band rather than the shipped band: 3NGK +13.43 concave against +4.68
+    convex (2.9x), 5D6V +10.48 against +5.78. A one-sided reading of 5D6V's +face height profile had
+    suggested the opposite answer for it; comparing both recessions is what settles it, which is what
+    this function does and a profile does not.
     """
     if not funnel_radius > 0:
         raise ValueError(
@@ -237,9 +270,19 @@ def concave_face(
     # Everything beyond the funnel is another part of the shell and has no say in which face the
     # funnel is on; the rim band is the outer edge OF THE FUNNEL, so it is bounded both ways.
     inside = radius <= funnel_radius
-    near_axis = inside & (radius <= _AXIS_BAND * funnel_radius)
-    at_rim = inside & (radius >= _RIM_BAND * funnel_radius)
-    if not near_axis.any() or not at_rim.any():
+    if not inside.any():
+        return no_data
+    # The pore is hollow, so the near-axis band is anchored to the innermost atom actually present and
+    # is never placed inside the pore radius, where it would select nothing. See the docstring.
+    axis_limit = max(_AXIS_BAND * funnel_radius, float(radius[inside].min()) + _AXIS_PAD)
+    rim_limit = _RIM_BAND * funnel_radius
+    if axis_limit >= rim_limit:
+        # The pore lining reaches the rim band: there is no funnel between them to measure, which is a
+        # funnel_radius too small for this structure rather than a face pointing either way.
+        return no_data
+    near_axis = inside & (radius <= axis_limit)
+    at_rim = inside & (radius >= rim_limit)
+    if not at_rim.any():
         return no_data
 
     # Along +axis the surface is the largest coordinate; along -axis it is the smallest, so that
