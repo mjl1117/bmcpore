@@ -51,6 +51,10 @@ class VariantScore:
 def classify_clash(score: VariantScore, threshold: float) -> bool:
     """True when fa_rep exceeds ``threshold`` times the magnitude of the total.
 
+    The total is the variant's own, by decision (owner-confirmed): the question is whether this
+    structure's energy is mostly repulsion. Rejected: comparing against the wild type's fa_rep, which
+    would flag a substitution for adding repulsion relative to the reference.
+
     An absent fa_rep (NaN) is not evidence of a clash: every ordered comparison with NaN is False,
     so the comparison below returns False for it.
     """

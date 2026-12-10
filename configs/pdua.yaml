@@ -50,7 +50,10 @@ rosetta:
   repack_radius: 10.0       # Angstroms around a mutated residue that are repacked
   n_trials: 20              # independent repack/minimise trials per variant; the lowest-scoring is kept
   backbone_minimization: true   # minimise the backbone as well as side chains
-  clash_fa_rep_fraction: 0.5    # a variant is classed clash-dominated when its own fa_rep exceeds this fraction of the magnitude of its own total score (the wild type is not consulted); the row is kept and flagged
+  # Decided (owner-confirmed), not just implemented: a variant is flagged when repulsion dominates its OWN
+  # energy (fa_rep > fraction x |its own total|). Rejected: comparing against the wild type's fa_rep, which
+  # would flag a substitution that merely adds repulsion relative to the reference. The row is kept and flagged.
+  clash_fa_rep_fraction: 0.5
   seed: 2026                # fixed base seed so a rerun reproduces the same trajectories
 ligands:
   - { name: 12PD, cid: 259994 }   # (S)-propane-1,2-diol
