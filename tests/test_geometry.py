@@ -667,7 +667,6 @@ def test_the_near_axis_band_holds_the_pore_lining_and_not_one_ring_of_it():
     radii = np.linalg.norm(coords[:, :2], axis=1)
     shells = np.unique(np.round(radii[radii <= radii.min() + _AXIS_PAD], 6))
     assert len(shells) > 1, "the band holds one radial shell, so the pad is doing nothing"
-    assert len(np.unique(np.round(radii[radii <= radii.min()], 6))) == 1
     # And the band stays a pore band: it does not reach the rim band, or there would be no funnel
     # between them to measure.
     assert radii.min() + _AXIS_PAD < 0.75 * RIM

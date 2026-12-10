@@ -242,8 +242,8 @@ def funnel_ball(
     rather than a fit.** A funnel is 13.08 A deep on 3NGK and 14.19 A on 5D6V against 16 and 20 A of
     width, so an axis-centred sphere that reached the rim would stand about twice as tall as the
     funnel is deep and most of it would be solvent above the shell. This code first shipped radius
-    11.5 in both regimes, then 12.0 on PduA and 16.0 on PduJ, at which 50% and 64% of the ball's
-    volume stood above the shell - at which point a "non-binder" verdict could be reporting the
+    11.5 in both regimes, then 12.0 on PduA and 16.0 on PduJ, at which 49% and 63% of the ball's
+    volume stood above the shell (at the unrounded depths, as every figure here is) - at which point a "non-binder" verdict could be reporting the
     restraint's geometry rather than the protein, which is a correctness problem and not an
     efficiency one.
 
@@ -252,11 +252,13 @@ def funnel_ball(
     mid-plane clearance allows. That gives radius 8.0 at 15.1% on PduA and 9.0 at 17.6% on PduJ (see
     each config's comment for the arithmetic).
 
-    **The residual is real, is not zero, and is a FLOOR rather than the figure itself.** AT LEAST a
-    sixth of the restraint's free volume is solvent: the depth it is measured against is the HIGHEST
-    in-funnel backbone atom, and the surface dips toward the axis, so the true solvent share is
-    larger than 15.1% and 17.6%. Those numbers bound the problem, they do not state it, and the 20%
-    bound should not be tightened as though they did. In exchange the ball reaches only half of PduA's
+    **The residual is real, is not zero, and is a FLOOR rather than the figure itself.** At least
+    about 15% of PduA's restraint volume and 18% of PduJ's is solvent - the figures themselves, not a
+    fraction, because 15.07% is below a sixth and a tidier bound would be false on the primary regime.
+    They are floors because the depth they are measured against is the HIGHEST in-funnel backbone atom
+    and the surface dips toward the axis, so the true solvent share is larger than 15.1% and 17.6%.
+    Those numbers bound the problem, they do not state it, and the 20% bound should not be tightened
+    as though they did. In exchange the ball reaches only half of PduA's
     radial extent and 45% of PduJ's - the outer part of each funnel is outside the free region, so a
     ligand there pays the flat-harmonic penalty rather than being free.
 

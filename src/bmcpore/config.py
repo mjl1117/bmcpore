@@ -158,7 +158,9 @@ class DockingCfg:
     #
     # The share is a FLOOR on the solvent, not the solvent fraction: D is the HIGHEST in-funnel
     # backbone atom and the surface dips toward the axis, so more of the ball is solvent than the
-    # figure says. Do not tighten the bound as though the figure were exact.
+    # figure says. Do not tighten the bound as though the figure were exact. Quote the figures (at
+    # least about 15% on PduA, 18% on PduJ) rather than a fraction: 15.07% is below a sixth, so "at
+    # least a sixth" would be false on the primary regime.
     #
     # Why that criterion and not "no solvent at all": a sphere is the wrong shape for a funnel and no
     # parameter fixes that. A funnel is 13.08-14.19 A deep and 16-20 A wide, so an axis-centred sphere
