@@ -19,7 +19,7 @@ Stages 10 (MPNN predictor) and 11 (epistasis) are a separate plan: different tec
 - No structure, scored table, prediction set or figure is committed. `.gitignore` already covers `*.pdb`, `*.params`, `*.pt`, `*.pth`, `out/`.
 - Device selection order is MPS → CUDA → CPU. Never `device="cpu"`, `gpu=False` or `map_location="cpu"`.
 - `symmetry.equivalent_chains` is config, never a hardcoded `['A'..'F']`.
-- `docking.pore_constraint_residues` (restraint anchor, `[38, 42]` for PduA) and `pore_positions` (scanned positions, `[37, 40]`) are distinct keys and must not be conflated.
+- `docking.pore_constraint_residues` (restraint anchor, the five residues 37-41 for PduA; the YAML spells it as the range `pore_constraint_range: [37, 41]` and `load_config` expands it. The plan as first written said `[38, 42]`, which was off by one and was read as two anchors) and `pore_positions` (scanned positions, now the five residues 37-41; the plan first wrote `[37, 40]`) are distinct keys and must not be conflated.
 - Protocol values copied verbatim from the spec: `n_trials: 20`, `repack_radius: 10.0`, `clash_fa_rep_fraction: 0.5`, `seed: 2026`, `constraint_distance: 5.0`, `constraint_stdev: 1.0`, `constraint_weight: 10.0`, `translation_range: 2.0`, `rotation_range: 45.0`, `mc_kt: 1.0`, `n_trajectories: 100` (primary) / `25` (screen).
 - No `as_published` protocol branch. Replicating the author's existing ddG tables is a non-goal.
 - `clash_dominated` rows are never dropped. They travel downstream like `fallback_used` and gate stage 09.
@@ -82,8 +82,8 @@ The split is deliberate: the pure modules carry the logic worth testing densely,
 def test_symmetry_and_docking_blocks_load_from_the_shipped_configs():
     cfg = load_config("configs/pdua.yaml")
     assert cfg.symmetry.equivalent_chains == ["A", "B", "C", "D", "E", "F"]
-    assert cfg.docking.pore_constraint_residues == [38, 42]
-    assert cfg.pore_positions == [37, 40]          # distinct key, not the anchor
+    assert cfg.docking.pore_constraint_residues == [37, 38, 39, 40, 41]   # corrected from [38, 42]: a range, expanded at load
+    assert cfg.pore_positions == [37, 38, 39, 40, 41]   # separate key from the anchor (corrected from [37, 40]; equal today)
     assert cfg.rosetta.n_trials == 20 and cfg.rosetta.seed == 2026
     assert cfg.docking.tiers["primary"].n_trajectories == 100
     assert cfg.docking.tiers["screen"].n_trajectories == 25
@@ -629,7 +629,7 @@ All marked `@pytest.mark.rosetta`.
 def test_interface_energy_is_identical_with_and_without_the_constraints_attached(pose, sf):
     # Review Focus / spec section 7.6: a restraint left in the score function would make every
     # constrained mutant look better by a roughly constant amount - the baseline bug, one stage over
-    add_pore_constraints(pose, lig, [38, 42], 5.0, 1.0, 10.0)
+    add_pore_constraints(pose, lig, [37, 38, 39, 40, 41], 5.0, 1.0, 10.0)
     with_cst = interface_dg(pose, lig, sf)
     strip_constraints(pose)
     assert interface_dg(pose, lig, sf) == pytest.approx(with_cst, abs=1e-9)
@@ -637,7 +637,7 @@ def test_interface_energy_is_identical_with_and_without_the_constraints_attached
 def test_a_nonzero_constraint_weight_actually_changes_the_total_score(pose, sf):
     # proves the constraints were applied at all, so the test above is not vacuous
     before = sf(pose)
-    add_pore_constraints(pose, lig, [38, 42], 5.0, 1.0, 10.0)
+    add_pore_constraints(pose, lig, [37, 38, 39, 40, 41], 5.0, 1.0, 10.0)
     assert sf(pose) != pytest.approx(before)
 
 def test_more_trajectories_reduce_the_ligand_rmsd_spread(pose, protocol):

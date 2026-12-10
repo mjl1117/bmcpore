@@ -22,6 +22,7 @@ structure:
   back_mutations:          # 5D6V was crystallised as the K25A mutant; revert to WT
     - { position: 25, from: A, to: K }
 pore_positions: [36, 37, 38, 39, 40]   # K36 I37 G38 S39 G40 (KIGSG in the H9L478 reference): PduA's 37-41, shifted down by one
+hypothesis_pair: [36, 39]   # PduA's pair shifted down by one, as pore_positions is
 alignment:
   aligner: null            # null = auto-detect muscle5 / muscle / clustalo
   allow_pairwise_fallback: false
@@ -67,11 +68,11 @@ symmetry:
   # stage 06 fails if the structure's chains disagree with this list.
   equivalent_chains: [A, B, C, D, E, F]
 docking:
-  # Restraint anchor for the pore: the residues the ligand is pulled toward. NOT `pore_positions`
-  # (the positions that are scanned): that key picks what to mutate, this one fixes restraint geometry.
-  # PduJ numbering is PduA's shifted down by one (pore_positions [36..40] vs [37..41]),
-  # so PduA's 38-42 becomes 37-41.
-  pore_constraint_residues: [37, 41]
+  # The residues the ligand is restrained toward, as an inclusive [start, end] range; load_config expands it
+  # to every residue in between, so the dataclass holds the five residues, never this pair.
+  # Today it spans exactly the pore (the same five residues as pore_positions), and load_config refuses a
+  # range that does not cover pore_positions. The keys stay separate: a regime may anchor elsewhere.
+  pore_constraint_range: [36, 40]
   constraint_distance: 5.0   # Angstroms; target ligand-to-anchor distance of the pore restraint
   constraint_stdev: 1.0      # Angstroms; width of the harmonic restraint around that distance
   constraint_weight: 10.0    # weight of the restraint term

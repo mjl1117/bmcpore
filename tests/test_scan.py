@@ -23,7 +23,7 @@ def _cfg(tiers=None):
         "screen": TierCfg("selected_minus_pore", ["12PD"], 25),
     }
     return DockingCfg(
-        pore_constraint_residues=[38, 42], constraint_distance=5.0, constraint_stdev=1.0,
+        pore_constraint_residues=[37, 38, 39, 40, 41], constraint_distance=5.0, constraint_stdev=1.0,
         constraint_weight=10.0, translation_range=2.0, rotation_range=45.0, mc_kt=1.0,
         tiers=tiers, promote=True,
     )
@@ -108,10 +108,11 @@ def test_a_pore_position_that_selection_did_not_pick_is_still_primary_and_never_
 
 
 def test_the_scanned_pore_positions_are_used_not_the_restraint_anchors():
-    # pore_constraint_residues is [38, 42]; neither may leak into either tier.
+    # The restraint residues (_cfg: 37-41) are not the scanned set here (37, 40); the unscanned ones may not
+    # leak into either tier.
     plans = assign_tiers(_cfg(), pore=[37, 40], selected=[37, 40, 55])
     assert plans["primary"].positions == [37, 40]
-    assert 38 not in plans["screen"].positions and 42 not in plans["screen"].positions
+    assert not {38, 39, 41} & set(plans["screen"].positions)
 
 
 def test_tier_plans_carry_the_configured_ligands_and_depth():

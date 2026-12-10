@@ -15,6 +15,7 @@ structure:
   n_chains: 6
   back_mutations: []
 pore_positions: [37, 38, 39, 40, 41]   # K37 I38 G39 S40 G41 (KIGSG in the P0A1C7 reference): the pore, and the ddG/docking scan scope
+hypothesis_pair: [37, 40]   # the one coevolution claim under test, recorded by stage 05; a pair, distinct from the scanned set above
 alignment:
   aligner: null            # null = auto-detect muscle5 / muscle / clustalo
   allow_pairwise_fallback: false
@@ -60,9 +61,11 @@ symmetry:
   # stage 06 fails if the structure's chains disagree with this list.
   equivalent_chains: [A, B, C, D, E, F]
 docking:
-  # Restraint anchor for the pore: the residues the ligand is pulled toward. NOT `pore_positions`
-  # (the positions that are scanned): that key picks what to mutate, this one fixes restraint geometry.
-  pore_constraint_residues: [38, 42]
+  # The residues the ligand is restrained toward, as an inclusive [start, end] range; load_config expands it
+  # to every residue in between, so the dataclass holds the five residues, never this pair.
+  # Today it spans exactly the pore (the same five residues as pore_positions), and load_config refuses a
+  # range that does not cover pore_positions. The keys stay separate: a regime may anchor elsewhere.
+  pore_constraint_range: [37, 41]
   constraint_distance: 5.0   # Angstroms; target ligand-to-anchor distance of the pore restraint
   constraint_stdev: 1.0      # Angstroms; width of the harmonic restraint around that distance
   constraint_weight: 10.0    # weight of the restraint term

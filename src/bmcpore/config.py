@@ -105,8 +105,12 @@ class TierCfg:
 
 @dataclass(frozen=True)
 class DockingCfg:
-    # Residues anchoring the pore restraint. NOT `pore_positions` (the scanned positions): distinct jobs.
-    pore_constraint_residues: list[int]
+    # The residues the docked ligand is restrained toward, EXPANDED: every residue from the first to the last
+    # of the YAML `pore_constraint_range: [start, end]`, inclusive (so [37, 41] is stored as 37, 38, 39, 40, 41).
+    # `load_config` does the expansion once; nothing downstream sees the raw pair. A DockingCfg built directly
+    # (as tests do) must be given the expanded list. Its own key, not `pore_positions` (the scanned set): a
+    # regime may anchor the restraint on residues other than the ones it scans.
+    pore_constraint_residues: list[int] = field(metadata={"key": "pore_constraint_range"})
     constraint_distance: float
     constraint_stdev: float
     constraint_weight: float
@@ -123,6 +127,9 @@ class RegimeConfig:
     protein: ProteinCfg
     structure: StructureCfg
     pore_positions: list[int]
+    # The one coevolution claim under test: the two reference positions whose APC-corrected MI stage 05 records.
+    # Not derived from `pore_positions` (the scanned set); see `_validate_pair`.
+    hypothesis_pair: list[int]
     alignment: AlignmentCfg
     conservation: ConservationCfg
     targets: TargetsCfg
@@ -221,7 +228,56 @@ def load_config(path: Path | str) -> RegimeConfig:
         data = yaml.safe_load(fh)
     cfg = _build(RegimeConfig, data, "")
     _validate(cfg)
-    return cfg
+    _validate_pair(cfg)
+    return _expand_pore_anchor(cfg)
+
+
+def _expand_pore_anchor(cfg: RegimeConfig) -> RegimeConfig:
+    """Check the `pore_constraint_range` pair and replace it with the residues it spans, inclusive.
+
+    A range that does not cover the scanned pore is an error, not a warning. This key was off by one for
+    the whole project and nothing noticed, because a restraint on the wrong residues still docks and still
+    scores. A warning would be one more line in a long log; a restraint that silently misses the pore
+    invalidates every docking result it touches. A regime that really wants an anchor away from the pore
+    is a deliberate, reviewed change: it relaxes this check in the same commit and says why.
+    """
+    raw = cfg.docking.pore_constraint_residues
+    where = f"{cfg.regime}: docking.pore_constraint_range {raw!r}"
+    if len(raw) != 2:
+        raise ConfigError(f"{where} must be exactly two residues [start, end], got {len(raw)}")
+    start, end = raw
+    if start > end:
+        raise ConfigError(f"{where} is reversed: start {start} is above end {end}")
+    if start < 1 or end > cfg.protein.length:
+        raise ConfigError(f"{where} lies outside the reference, residues 1-{cfg.protein.length}")
+    pore = cfg.pore_positions
+    if pore and not (start <= min(pore) and end >= max(pore)):
+        raise ConfigError(
+            f"{where} does not cover pore_positions {pore!r} (span {min(pore)}-{max(pore)}): "
+            "the restraint would miss part of the pore"
+        )
+    return dataclasses.replace(
+        cfg, docking=dataclasses.replace(cfg.docking, pore_constraint_residues=list(range(start, end + 1)))
+    )
+
+
+def _validate_pair(cfg: RegimeConfig) -> None:
+    """`hypothesis_pair` is two distinct positions inside the reference.
+
+    It need not be a subset of `pore_positions`: the project's claim is about sequence "at and upstream of"
+    the pore, so a pair that couples a pore residue to an upstream one is a legitimate hypothesis, and
+    requiring a subset would forbid it. What is required is that both positions exist in this regime's
+    reference, because a position past its end can never be measured.
+    """
+    pair = cfg.hypothesis_pair
+    where = f"{cfg.regime}: hypothesis_pair {pair!r}"
+    if len(pair) != 2:
+        raise ConfigError(f"{where} must be exactly two positions, got {len(pair)}")
+    if pair[0] == pair[1]:
+        raise ConfigError(f"{where} names one position twice; a coevolution pair needs two")
+    for pos in pair:
+        if not 1 <= pos <= cfg.protein.length:
+            raise ConfigError(f"{where}: position {pos} is not in the reference, residues 1-{cfg.protein.length}")
 
 
 def _validate(cfg: RegimeConfig) -> None:

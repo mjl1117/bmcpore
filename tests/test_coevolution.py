@@ -372,7 +372,7 @@ def test_s05_pairs_mi_raw_is_the_matrix_value(tmp_path):
 
 def test_s05_records_the_pore_pair_apc_for_the_configured_positions(tmp_path):
     cfg = make_cfg()
-    cfg = dataclasses.replace(cfg, pore_positions=[2, 4])
+    cfg = dataclasses.replace(cfg, hypothesis_pair=[2, 4])
     write_align(tmp_path)
     res = s05.run(cfg, StageIO(tmp_path))
     apc = pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num")
@@ -383,16 +383,27 @@ def test_s05_records_the_pore_pair_apc_for_the_configured_positions(tmp_path):
 
 def test_s05_pore_pair_outside_the_reference_is_recorded_as_absent_not_zero(tmp_path):
     write_align(tmp_path)
-    s05.run(dataclasses.replace(make_cfg(), pore_positions=[37, 40]), StageIO(tmp_path))  # beyond this 5-residue toy
+    s05.run(dataclasses.replace(make_cfg(), hypothesis_pair=[37, 40]), StageIO(tmp_path))  # beyond this 5-residue toy
     assert side(tmp_path)["pore_pair"]["apc"] is None
 
 
-def test_s05_records_no_pore_pair_when_the_pore_is_not_exactly_two_positions(tmp_path):
-    # The shipped pdua pore is five residues (37-41), so the K37/S40 pair is no longer recorded for it.
-    # Pinned so the loss is visible; restoring the pair needs a config key of its own.
+def test_s05_records_the_shipped_pair_not_null_and_follows_hypothesis_pair_not_pore_positions(tmp_path):
+    # Replaces a test that pinned `pore_pair: null` for the five-residue pore (added to make the loss visible).
+    # The pair now comes from its own key, so the five scanned positions must neither suppress nor move it.
+    cfg = dataclasses.replace(make_cfg(), pore_positions=[1, 2, 3, 4, 5], hypothesis_pair=[2, 4])
+    assert len(cfg.pore_positions) == 5
     write_align(tmp_path)
-    s05.run(make_cfg(), StageIO(tmp_path))
-    assert side(tmp_path)["pore_pair"] is None
+    s05.run(cfg, StageIO(tmp_path))
+    pp = side(tmp_path)["pore_pair"]
+    apc = pd.read_csv(tmp_path / "mi_apc.csv", index_col="residue_num")
+    assert pp is not None and (pp["i"], pp["j"]) == (2, 4) and pp["apc"] == pytest.approx(apc.loc[2, "4"])
+
+
+def test_s05_changing_the_hypothesis_pair_invalidates_a_current_output(tmp_path):
+    write_align(tmp_path)
+    s05.run(dataclasses.replace(make_cfg(), hypothesis_pair=[1, 2]), StageIO(tmp_path))
+    res = s05.run(dataclasses.replace(make_cfg(), hypothesis_pair=[2, 4]), StageIO(tmp_path))
+    assert res.skipped is False and (side(tmp_path)["pore_pair"]["i"], side(tmp_path)["pore_pair"]["j"]) == (2, 4)
 
 
 def test_s05_contact_output_is_skipped_with_a_recorded_reason(tmp_path):
@@ -572,7 +583,7 @@ CANONICAL = ROOT / "inputs" / "pdua" / "aligned_muscle5.fasta"
 def test_canonical_alignment_pore_pair_apc_is_measured_and_finite(tmp_path):
     (tmp_path / "aligned.fasta").write_bytes(CANONICAL.read_bytes())
     (tmp_path / "align_meta.json").write_text(json.dumps({"aligner": "muscle", "fallback_used": False}))
-    cfg = dataclasses.replace(load_config(CONFIGS / "pdua.yaml"), pore_positions=[37, 40])  # the K37/S40 pair; the shipped pore is five residues
+    cfg = load_config(CONFIGS / "pdua.yaml")  # the shipped config: its own hypothesis_pair, no override
     res = s05.run(cfg, StageIO(tmp_path))
     pp = res.meta["pore_pair"]
     assert (pp["i"], pp["j"]) == (37, 40) and np.isfinite(pp["apc"])

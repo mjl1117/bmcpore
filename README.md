@@ -239,8 +239,8 @@ record) or `[BRIEF]` (unverified — go and read the paper):
 S40 has direct structure-guided pore mutagenesis with flux measurements. K37 has alanine-scan
 evidence of reduced function with a permeability mechanism *proposed*, and Bobik & Stewart decline
 to call it pore-lining. `pore_positions` is now the five pore residues 37-41 (KIGSG), the ddG and docking scope; the
-recorded 2.272 ratio is for the K37/S40 pair, not for the five, and stage 05 records a `pore_pair` only when
-`pore_positions` holds exactly two positions, so it records none for the shipped config. Nothing here resolves the asymmetry; it is documented and left standing.
+recorded 2.272 ratio is for the K37/S40 pair, not for the five. Stage 05 records that pair's `pore_pair`
+from its own config key, `hypothesis_pair` (`[37, 40]` in PduA, `[36, 39]` in PduJ), not from `pore_positions`. Nothing here resolves the asymmetry; it is documented and left standing.
 
 Eleven published residue identities, the `IGSGL` motif at 38–42, the `H + KL = log2(20)` identity,
 and the PduA/PduJ identity band are asserted in `tests/test_biology.py`. These are validation

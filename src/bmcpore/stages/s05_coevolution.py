@@ -18,7 +18,7 @@ Outputs (all in the stage directory):
     columns overlap little because of gap patterns. Pairs with no measurement (NaN) are not ranked.
 ``coevolution_meta.json``
     The measured counts (which are cross-checked against the CSVs before a no-op is trusted), the
-    provenance, ``pore_pair`` (the APC of the configured pore positions) and the recorded reason the
+    provenance, ``pore_pair`` (the APC of the configured ``hypothesis_pair``) and the recorded reason the
     contact-distance output is not produced.
 
 Finite-sample bias: MI here is the plug-in estimate with no correction (see
@@ -80,7 +80,7 @@ def _outputs(out_dir: Path) -> list[Path]:
 
 def _params(cfg: RegimeConfig) -> dict:
     return {"reference": cfg.protein.uniprot, "min_sequences": cfg.conservation.min_sequences,
-            "top_n": TOP_N, "pore_positions": list(cfg.pore_positions)}
+            "top_n": TOP_N, "hypothesis_pair": list(cfg.hypothesis_pair)}
 
 
 def _contact_reason() -> str:
@@ -185,10 +185,9 @@ def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str 
     return None, side
 
 
-def _pore_pair(cfg: RegimeConfig, apc: np.ndarray, mi: np.ndarray, resnums: list[int]) -> dict | None:
-    if len(cfg.pore_positions) != 2:
-        return None
-    i, j = sorted(cfg.pore_positions)
+def _pore_pair(cfg: RegimeConfig, apc: np.ndarray, mi: np.ndarray, resnums: list[int]) -> dict:
+    """The configured ``hypothesis_pair``; ``apc``/``mi_raw`` are None when a position is not in the alignment."""
+    i, j = sorted(cfg.hypothesis_pair)
     out = {"i": i, "j": j, "apc": None, "mi_raw": None}
     if i in resnums and j in resnums and i != j:
         a, b = resnums.index(i), resnums.index(j)

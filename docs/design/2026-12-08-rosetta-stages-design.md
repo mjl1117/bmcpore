@@ -57,7 +57,7 @@ config defaults:
 
 | Parameter | Value |
 |---|---|
-| `PORE_RESIDUE_RANGE` | (38, 42) — note: *not* the same as `pore_positions: [37, 38, 39, 40, 41]` |
+| `PORE_RESIDUE_RANGE` | PduA (37, 41), PduJ (36, 40): the YAML key `docking.pore_constraint_range`, an inclusive range that `load_config` expands to the five residues. The notebook's (38, 42) was off by one and was read as two anchor residues; it is a range |
 | `TRANSLATION_RANGE` / `ROTATION_RANGE` | 2.0 Å / 45° |
 | `CONSTRAINT_DISTANCE` / `STDEV` / `WEIGHT` | 5.0 Å / 1.0 / 10.0 |
 | `MC_KT` | 1.0 |
@@ -65,10 +65,14 @@ config defaults:
 | Flexibility | pore sidechains + binding site |
 | Interface energy | `InterfaceAnalyzerMover` |
 
-The pore *constraint anchor* (residues 38–42) and the pore *scanned
-positions* (37-41, KIGSG) are different sets and get different config keys.
-Conflating them would silently change the restraint geometry when a new
-regime sets different pore positions.
+The pore *constraint anchor* and the pore *scanned positions* get
+different config keys, although both currently hold the same five residues
+(37-41 in PduA, 36-40 in PduJ; a test pins that they agree). The anchor is
+written as an inclusive `[start, end]` range and expanded once at config
+load, so `docking.pore_constraint_residues` is always the full list and no
+consumer reads a raw pair. A range that does not cover `pore_positions` is a
+`ConfigError`. Keeping the keys apart lets a regime anchor the restraint
+away from what it scans without silently changing the other.
 
 Readouts already implemented and worth preserving: `get_min_distance_to_pore`,
 `get_ligand_rmsd`, `get_pore_rmsd`, `count_protein_contacts`,

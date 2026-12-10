@@ -199,7 +199,7 @@ def test_a_sidecar_that_disagrees_with_the_structure_is_rebuilt(rcsb, tmp_path):
 
 
 @pytest.mark.parametrize("changed", [
-    dataclasses.replace(make_cfg(), pore_positions=[37, 41]),
+    dataclasses.replace(make_cfg(), pore_positions=[37, 43]),  # 43 is outside the restraint residues 37-41, so the required set grows
     make_cfg(n_chains=6, chains="ABCDEF", pdb_id="5D6V"),
     make_cfg(back_mutations=[BackMutationCfg(3, "A", "K")]),
 ])
@@ -305,20 +305,22 @@ def test_every_source_of_a_position_the_config_addresses_is_required():
                                docking=dataclasses.replace(make_cfg().docking, pore_constraint_residues=[]))
     assert s06._required_positions(base) == []
     assert s06._required_positions(dataclasses.replace(base, pore_positions=[37, 40])) == [37, 40]
-    with_anchor = dataclasses.replace(base, docking=dataclasses.replace(base.docking, pore_constraint_residues=[38, 42]))
-    assert s06._required_positions(with_anchor) == [38, 42]
+    with_anchor = dataclasses.replace(base, docking=dataclasses.replace(base.docking, pore_constraint_residues=[38, 39, 40, 41, 42]))
+    assert s06._required_positions(with_anchor) == [38, 39, 40, 41, 42]
     with_mut = dataclasses.replace(base, structure=dataclasses.replace(
         base.structure, back_mutations=[BackMutationCfg(25, "A", "K")]))
     assert s06._required_positions(with_mut) == [25]
     both = dataclasses.replace(with_anchor, pore_positions=[40, 42], structure=with_mut.structure)
-    assert s06._required_positions(both) == [25, 38, 40, 42]  # unioned, sorted, no duplicate
+    assert s06._required_positions(both) == [25, 38, 39, 40, 41, 42]  # unioned, sorted, no duplicate
 
 
 def test_the_stage_refuses_a_structure_lacking_a_position_only_the_anchors_name(rcsb, tmp_path):
     """Position 42 is a docking anchor, not a pore position: a chain set stopping at 41 must still be refused."""
     rcsb.serve(write_assembly(tmp_path / "short.pdb1", CHAINS, layout="models", all_chains_residues=41))
+    base = make_cfg()
+    wide = dataclasses.replace(base, docking=dataclasses.replace(base.docking, pore_constraint_residues=[37, 38, 39, 40, 41, 42]))
     with pytest.raises(ChainMismatch, match="position 42"):
-        run(make_cfg(), tmp_path)
+        run(wide, tmp_path)
 
 
 def test_a_dry_run_writes_nothing_and_does_not_fetch(rcsb, tmp_path):

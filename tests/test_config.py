@@ -12,6 +12,7 @@ MINIMAL = {
     "protein": {"name": "PduX", "uniprot": "P00000", "uniref_cluster": "UniRef50_P00000", "uniref_divergence_identity": 0.9, "length": 10},
     "structure": {"pdb_id": "1ABC", "n_chains": 6, "back_mutations": []},
     "pore_positions": [1, 2],
+    "hypothesis_pair": [1, 2],
     "alignment": {"aligner": None, "allow_pairwise_fallback": False, "super5_above": 5000},
     "conservation": {"gap_threshold": 0.5},
     "targets": {"selection": "quantile", "quantile": 0.5, "max_admitted_fraction": 0.1},
@@ -19,7 +20,7 @@ MINIMAL = {
     "ligands": [{"name": "12PD", "cid": 259994}],
     "symmetry": {"equivalent_chains": ["A", "B", "C", "D", "E", "F"]},
     "docking": {
-        "pore_constraint_residues": [3, 4],
+        "pore_constraint_range": [1, 4],
         "constraint_distance": 5.0,
         "constraint_stdev": 1.0,
         "constraint_weight": 10.0,
@@ -251,17 +252,104 @@ def test_min_sequences_must_be_an_int(tmp_path):
 def test_symmetry_and_docking_blocks_load_from_the_shipped_configs():
     cfg = load_config(CONFIGS / "pdua.yaml")
     assert cfg.symmetry.equivalent_chains == ["A", "B", "C", "D", "E", "F"]
-    assert cfg.docking.pore_constraint_residues == [38, 42]
-    assert cfg.pore_positions == [37, 38, 39, 40, 41]          # distinct key from the anchor
     assert cfg.rosetta.n_trials == 20 and cfg.rosetta.seed == 2026
     assert cfg.docking.tiers["primary"].n_trajectories == 100
     assert cfg.docking.tiers["screen"].n_trajectories == 25
     assert cfg.docking.tiers["screen"].ligands == ["12PD"]
 
 
-def test_pduj_restraint_anchor_is_shifted_with_its_pore_positions():
+# Deliberate independent oracle: the residues of each pore, written out, not derived from the config code.
+SHIPPED_PORES = {"pdua.yaml": [37, 38, 39, 40, 41], "pduj.yaml": [36, 37, 38, 39, 40]}
+
+
+@pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
+def test_the_restraint_range_is_expanded_to_every_residue_it_spans(config):
+    # The YAML holds a two-element [start, end]; the dataclass must hold all five residues, never the pair.
+    assert load_config(CONFIGS / config).docking.pore_constraint_residues == SHIPPED_PORES[config]
+
+
+def test_the_expansion_is_inclusive_at_both_ends_and_fills_the_interior(tmp_path):
+    wide = {**MINIMAL, "docking": {**MINIMAL["docking"], "pore_constraint_range": [1, 6]}}
+    assert load_config(_write(tmp_path, wide)).docking.pore_constraint_residues == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
+def test_the_shipped_restraint_and_scanned_set_currently_agree(config):
+    # Two keys, deliberately separate (a regime may anchor away from what it scans). Today they hold the same
+    # five residues; if one is edited alone this fails, so the divergence is a visible decision.
+    cfg = load_config(CONFIGS / config)
+    assert cfg.docking.pore_constraint_residues == cfg.pore_positions
+
+
+def test_the_old_restraint_key_is_refused_so_a_stale_pair_cannot_be_misread(tmp_path):
+    old = {**MINIMAL, "docking": {k: v for k, v in MINIMAL["docking"].items() if k != "pore_constraint_range"}
+           | {"pore_constraint_residues": [1, 4]}}
+    with pytest.raises(ConfigError, match="unknown key: docking.pore_constraint_residues"):
+        load_config(_write(tmp_path, old))
+
+
+@pytest.mark.parametrize("bad,why", [
+    ([4, 1], "reversed"),
+    ([1], "exactly two"),
+    ([1, 2, 4], "exactly two"),
+    ([2, 4], "does not cover"),     # misses pore position 1
+    ([1, 1], "does not cover"),     # a one-residue range cannot cover a two-residue pore
+    ([0, 4], "outside the reference"),
+    ([1, 11], "outside the reference"),
+])
+def test_a_malformed_or_non_covering_restraint_range_names_the_regime_and_both_values(tmp_path, bad, why):
+    data = {**MINIMAL, "docking": {**MINIMAL["docking"], "pore_constraint_range": bad}}
+    with pytest.raises(ConfigError, match=why) as e:
+        load_config(_write(tmp_path, data))
+    assert "test" in str(e.value) and str(bad) in str(e.value)
+
+
+def test_a_range_covering_the_pore_from_both_sides_is_accepted(tmp_path):
+    # Cover means contain, not equal: a regime may restrain over a wider stretch than it scans.
+    data = {**MINIMAL, "pore_positions": [2, 3], "docking": {**MINIMAL["docking"], "pore_constraint_range": [1, 4]}}
+    assert load_config(_write(tmp_path, data)).docking.pore_constraint_residues == [1, 2, 3, 4]
+
+
+def test_a_range_missing_the_pore_at_the_far_end_is_refused(tmp_path):
+    data = {**MINIMAL, "pore_positions": [2, 5], "docking": {**MINIMAL["docking"], "pore_constraint_range": [1, 4]}}
+    with pytest.raises(ConfigError, match="does not cover"):
+        load_config(_write(tmp_path, data))
+
+
+def test_each_regimes_hypothesis_pair_is_K_and_S_in_its_own_reference():
+    from bmcpore.fasta import read_fasta
+
+    from .conftest import ROOT
+
+    for config, accession, pair in (("pdua.yaml", "P0A1C7", [37, 40]), ("pduj.yaml", "H9L478", [36, 39])):
+        cfg = load_config(CONFIGS / config)
+        assert cfg.hypothesis_pair == pair
+        _, seq = next(r for r in read_fasta(ROOT / "inputs" / "pdua" / "homologs.fasta") if accession in r[0].split()[0])
+        assert "".join(seq[p - 1] for p in cfg.hypothesis_pair) == "KS"
+
+
+@pytest.mark.parametrize("bad,why", [
+    ([1], "exactly two"),
+    ([1, 2, 3], "exactly two"),
+    ([3, 3], "twice"),
+    ([1, 11], "position 11"),
+    ([0, 2], "position 0"),
+])
+def test_a_malformed_hypothesis_pair_names_the_regime(tmp_path, bad, why):
+    with pytest.raises(ConfigError, match=why) as e:
+        load_config(_write(tmp_path, {**MINIMAL, "hypothesis_pair": bad}))
+    assert "test: hypothesis_pair" in str(e.value)
+
+
+def test_the_hypothesis_pair_is_required_and_may_reach_outside_the_pore(tmp_path):
+    with pytest.raises(ConfigError, match="hypothesis_pair"):
+        load_config(_write(tmp_path, _without(MINIMAL, "hypothesis_pair")))
+    # A pore-to-upstream pair is a legitimate hypothesis, so subset-of-pore is not required.
+    assert load_config(_write(tmp_path, {**MINIMAL, "hypothesis_pair": [2, 9]})).hypothesis_pair == [2, 9]
+
+
+def test_pduj_restraint_range_is_shifted_with_its_pore_positions():
     cfg = load_config(CONFIGS / "pduj.yaml")
-    assert cfg.docking.pore_constraint_residues == [37, 41]
     assert cfg.pore_positions == [36, 37, 38, 39, 40]
 
 
