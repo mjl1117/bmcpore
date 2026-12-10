@@ -348,9 +348,15 @@ def test_the_hypothesis_pair_is_required_and_may_reach_outside_the_pore(tmp_path
     assert load_config(_write(tmp_path, {**MINIMAL, "hypothesis_pair": [2, 9]})).hypothesis_pair == [2, 9]
 
 
-def test_pduj_restraint_range_is_shifted_with_its_pore_positions():
-    cfg = load_config(CONFIGS / "pduj.yaml")
-    assert cfg.pore_positions == [36, 37, 38, 39, 40]
+def test_pduj_restraint_range_is_pduas_shifted_down_by_one():
+    pdua, pduj = load_config(CONFIGS / "pdua.yaml"), load_config(CONFIGS / "pduj.yaml")
+    assert pduj.docking.pore_constraint_residues == [r - 1 for r in pdua.docking.pore_constraint_residues]
+    assert pduj.docking.pore_constraint_residues == [36, 37, 38, 39, 40]
+
+
+def test_an_empty_pore_is_refused_naming_the_regime(tmp_path):
+    with pytest.raises(ConfigError, match="test: pore_positions must name at least one"):
+        load_config(_write(tmp_path, {**MINIMAL, "pore_positions": []}))
 
 
 def test_a_tier_naming_an_unknown_position_set_is_rejected(tmp_path):

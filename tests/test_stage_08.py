@@ -429,6 +429,33 @@ def test_the_cached_poses_are_vouched_for_so_an_edited_pose_reruns_the_stage(wor
     assert (world.out / "poses" / "G6A.pdb").read_text() == "POSE 6A\n"
 
 
+def test_poses_of_a_position_whose_baseline_failed_are_still_vouched_for(world):
+    # ddg_reu is NaN for every variant at 6 (no baseline) while dg_variant_reu is present, so the two
+    # columns disagree exactly here. The 19 poses there are real and must be in the manifest: an edit
+    # to one has to rerun the stage. (Reading ddg_reu instead of dg_variant_reu would drop all 19.)
+    world.scorer.nan = {(6, "G")}
+    world.run()
+    assert table(world).query("residue_num == 6")["ddg_reu"].isna().all()
+    assert (world.out / "poses" / "G6A.pdb").exists()
+    assert "G6A.pdb" in manifest(world, "ddg_scan_selected.csv")["outputs"].__repr__()
+    n = len(world.scorer.calls)
+    assert world.run().skipped is True and len(world.scorer.calls) == n
+    (world.out / "poses" / "G6A.pdb").write_text("tampered\n")
+    assert world.run().skipped is False
+
+
+def test_a_dry_run_reports_a_structure_that_disagrees_with_the_reference_instead_of_raising(world):
+    # Residue 3 of the reference is A in this world; give the reference a different wild type there.
+    cons = pd.read_csv(world.out / "conservation.csv")
+    cons.loc[cons.residue_num == 3, "ref_aa"] = "W"
+    cons.to_csv(world.out / "conservation.csv", index=False)
+    r = world.run(dry_run=True)
+    assert r.meta["would_run"] is False and "disagrees with the reference" in r.meta["blocked_by"]
+    assert not (world.out / "ddg_scan_selected.csv").exists()
+    with pytest.raises(ValueError, match="disagrees with the reference"):
+        world.run()
+
+
 def test_pose_files_are_gitignored():
     import subprocess
 

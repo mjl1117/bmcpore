@@ -252,6 +252,136 @@ costs 5 x 19 = 95 scored variants (plus 5 baselines) at `selected`, against 798 
 scope; `scope: all` is unchanged at 19 x 88 = 1,672. The three ways to spend a docking budget in
 §9 are kept below because the tier machinery stays configurable.
 
+**Readouts.** Per variant and ligand: interface ΔG from
+`InterfaceAnalyzerMover`, scored with the plain score function (recorded
+project decision), plus minimum distance to pore, ligand RMSD across
+trajectories as a convergence measure, pore RMSD, and contact count. Harmonic
+AtomPair pore constraints, anchored on the five residues the config's
+`docking.pore_constraint_range` spans, are applied during docking and removed
+before scoring, so the restraint does not enter the reported energy.
+
+**Selectivity is the actual claim.** A mutant that binds all three ligands
+more tightly has not changed pore selectivity. So the stage emits per-ligand
+ΔG *and* the pairwise contrasts (12PD − propanal, 12PD − propanoate), which
+is what a permeability-change hypothesis predicts.
+
+**Pore geometry.** To test the "upstream" part of the hypothesis the analysis
+needs each position's distance to the pore axis, which is not the
+neighbour-count burial stage 03 already computes. Stage 09 emits it so the
+effect can be tested against distance rather than against a pore/non-pore
+dichotomy. As scoped, every scanned position is a pore residue, so the
+distance varies only within the five pore residues; the test against distance
+becomes informative for the "upstream" half only for a regime that populates
+the screen tier. The result must be reported at that resolution, not as a
+test of upstream positions.
+
+## 6. Config additions
+
+The block below is the shipped `pdua.yaml` shape (PduJ's numbers are PduA's
+less one). `pore_positions` and `hypothesis_pair` are top-level keys.
+
+```yaml
+pore_positions: [37, 38, 39, 40, 41]   # the scanned set (five residues, KIGSG)
+hypothesis_pair: [37, 40]              # the one coevolution claim stage 05 records
+symmetry:
+  equivalent_chains: [A, B, C, D, E, F]   # mutated simultaneously
+rosetta:
+  score_function: ref2015
+  repack_radius: 10.0
+  n_trials: 20
+  backbone_minimization: true
+  clash_fa_rep_fraction: 0.5
+  seed: 2026
+docking:
+  pore_constraint_range: [37, 41]   # inclusive range, expanded at load to the five residues;
+                                    # a separate key from pore_positions, and a ConfigError if it
+                                    # does not cover them
+  constraint_distance: 5.0
+  constraint_stdev: 1.0
+  constraint_weight: 10.0
+  translation_range: 2.0
+  rotation_range: 45.0
+  mc_kt: 1.0
+  tiers: {...}                      # see the tier block in the compute-budget section
+  promote: true
+# Planned for stage 10; not yet in the config schema (load_config rejects unknown keys):
+# mpnn:
+#   repo_path: null      # else $THERMOMPNN_DIR; stage skips if unset
+#   weights: null
+```
+
+`pore_constraint_range` is a `[start, end]` pair in YAML only: `load_config`
+expands it, so `DockingCfg.pore_constraint_residues` is always the full list
+and no consumer reads a raw pair. `hypothesis_pair` is validated (two distinct
+positions inside the reference) and is not derived from `pore_positions`.
+
+No config path points inside a Rosetta install; the database is derived from
+`pyrosetta.__file__` at runtime.
+
+## 7. Validation strategy
+
+Per the author's standing rule, tests establish that the biology is right —
+not that outputs match a notebook. Each fails if the behaviour it names is
+deleted.
+
+1. **Null mutation.** A WT→WT variant gives ddG = 0 within trial spread.
+   Mutating a residue to itself cannot change free energy.
+2. **Baseline identity.** The per-position baseline is produced by the same
+   function as the mutant, verified by asserting the call is made with the
+   wild-type amino acid and the identical protocol object — not by comparing
+   two numbers that happen to agree.
+3. **Convergence.** Trial spread at N=20 is smaller than at N=1.
+4. **Clash flag fires.** A buried small residue mutated to tryptophan with
+   one trial and minimisation disabled sets `clash_dominated`; the full
+   protocol sets it less often.
+5. **Symmetry consistency.** At a solvent-exposed position with no
+   inter-chain contact, assembly ddG ≈ N× the per-chain ddG. This uses a
+   non-pore position as its fixture; the shipped scan scope does not include
+   one, which is irrelevant to what the test establishes.
+6. **Constraints do not leak into the score.** Interface ΔG for a given pose
+   is identical with and without the constraint set attached, proving the
+   restraint was removed before scoring. This is the docking analogue of the
+   baseline bug: a restraint left in the score function would make every
+   constrained mutant look better. The constraint set is the five expanded
+   anchor residues, not a pair.
+7. **Docking convergence.** Ligand RMSD across trajectories decreases with
+   trajectory count; a run with `n_trajectories: 1` reports no convergence
+   measure rather than a fake one.
+8. **Determinism.** Same seed, same result, bit for bit.
+9. **Resumability.** An interrupted scan restarted produces the same table as
+   an uninterrupted run.
+
+Config pins that guard the five-residue pore: each regime's `pore_positions`
+and `hypothesis_pair` are read against that regime's own reference sequence
+(KIGSG; the pair is K and S); the restraint range expands to exactly the pore
+residues; and the restraint residues equal `pore_positions` today, so a later
+divergence of the two keys is a visible decision.
+
+Deliberately **not** asserted: any ddG or ΔG rank, any pore/non-pore
+comparison, any correlation with experiment, any agreement with the existing
+CSVs, any value of the hypothesis pair's coevolution score, or that binding
+varies with distance from the pore. That last one is
+the hypothesis under test — a test asserting it would make the pipeline
+incapable of returning a negative result.
+
+Stages 07, 09 and 10 need PyRosetta, network access, or external weights.
+They use the existing `network` / `slow` markers so the default test run
+stays hermetic, and PyRosetta-dependent paths are tested through seams rather
+than by requiring a licensed install.
+
+## 8. Licensing restatement
+
+PyRosetta is licensed and not redistributable. No Rosetta database file,
+weight set, params file, or tool script is committed. The README states that
+users need their own licence — free for academic and non-commercial use from
+the Rosetta Commons — and links to it. Stage 07 generates params from public
+PubChem records using the user's own Rosetta tooling; stage 10 requires the
+user's own ThermoMPNN checkout and credits it as MIT (Kuhlman-Lab, 2023).
+PyRosetta is imported lazily, inside functions, never at module scope, and no
+structure, weight or large binary is committed.
+
+## 9. Stage 09 compute budget — decided: tiered (A)
+
 The repository needs correct, runnable code; the author does not have to run
 the full campaign for the repo to be complete. This sets the pipeline's
 documented defaults, not an obligation to spend trajectories.

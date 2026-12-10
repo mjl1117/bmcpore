@@ -251,7 +251,7 @@ def _expand_pore_anchor(cfg: RegimeConfig) -> RegimeConfig:
     if start < 1 or end > cfg.protein.length:
         raise ConfigError(f"{where} lies outside the reference, residues 1-{cfg.protein.length}")
     pore = cfg.pore_positions
-    if pore and not (start <= min(pore) and end >= max(pore)):
+    if not (start <= min(pore) and end >= max(pore)):
         raise ConfigError(
             f"{where} does not cover pore_positions {pore!r} (span {min(pore)}-{max(pore)}): "
             "the restraint would miss part of the pore"
@@ -281,6 +281,9 @@ def _validate_pair(cfg: RegimeConfig) -> None:
 
 
 def _validate(cfg: RegimeConfig) -> None:
+    if not cfg.pore_positions:
+        raise ConfigError(f"{cfg.regime}: pore_positions must name at least one position; "
+                          "an empty pore leaves nothing to scan, restrain or dock")
     chains = cfg.symmetry.equivalent_chains
     if not chains or len(set(chains)) != len(chains):
         raise ConfigError(f"symmetry.equivalent_chains: must be non-empty and unique, got {chains!r}")

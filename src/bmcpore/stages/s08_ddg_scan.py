@@ -129,6 +129,10 @@ def _cell(x: float) -> str:
     The checkpoint's ``csv`` module would write NaN as ``nan`` and a pandas round trip would then
     depend on its default NA list. Writing the empty field here makes "no data" look the same in the
     checkpoint and in the final table, and keeps it visibly different from a measured ``0.0``.
+    ``repr`` writes the shortest string that Python's own ``float()`` reads back exactly, but
+    pandas' default C parser is not correctly rounded and can read a value a few ulps off (about
+    5.6e-17 for ``-1.25/6``). That is immaterial for REU; it means the table is not a bit-exact
+    carrier for a float read back through ``pd.read_csv``.
     """
     return "" if math.isnan(x) else repr(float(x))
 
@@ -251,18 +255,17 @@ def _scored_poses(io: StageIO, table: Path) -> list[Path]:
     return [_pose_path(io, pose_label(r.ref_aa, int(r.residue_num), r.mut_aa)) for r in done.itertuples()]
 
 
-def _stale_reason(io: StageIO, scope: str, params: dict, n_rows: int) -> str | None:
+def _stale_reason(io: StageIO, scope: str, params: dict) -> str | None:
     """``None`` when the table, every cached pose and the manifest agree, else why not."""
     out = io.out_dir / output_for(scope)
     if not out.exists():
         return "output missing"
     try:
         poses = _scored_poses(io, out)
-        rows = len(pd.read_csv(out))
     except (OSError, ValueError, KeyError, AttributeError):
         return "table unreadable"
-    if rows != n_rows:
-        return "table row count differs from the plan"
+    # No row-count check: the table is one of `outputs`, so a truncated or padded table fails its hash,
+    # and a changed plan changes `params["positions"]`; either way `is_current` already says so.
     if not is_current(out, _inputs(io, scope), params, {}, outputs=[out, *poses]):
         return "output, a pose, an input or the parameters changed"
     return None
@@ -365,13 +368,20 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *, scorer: Call
             return StageResult(STAGE, [], skipped=False, meta={"dry_run": True, "would_run": False, "blocked_by": text})
         raise FileNotFoundError(f"{STAGE}: {text}")
 
-    positions, ref_aa = _positions(cfg, io, scope)
+    try:
+        positions, ref_aa = _positions(cfg, io, scope)
+    except ValueError as exc:
+        # A dry run's job is to say why a real run could not proceed, so a structure/reference
+        # disagreement is reported as blocking, never ignored and never a traceback. A real run raises.
+        if io.dry_run:
+            return StageResult(STAGE, [], skipped=False, meta={"dry_run": True, "would_run": False, "blocked_by": str(exc)})
+        raise
     plan = enumerate_variants(positions, ref_aa)
     params = _params(cfg, scope, positions)
     chains = list(cfg.symmetry.equivalent_chains)
     protocol = ScoreProtocol.from_config(cfg)
 
-    reason = "forced" if io.force else _stale_reason(io, scope, params, len(plan))
+    reason = "forced" if io.force else _stale_reason(io, scope, params)
     if reason is None:
         return StageResult(STAGE, [out], skipped=True,
                            meta={"scope": scope, "n_positions": len(positions), "n_variants": len(plan),
