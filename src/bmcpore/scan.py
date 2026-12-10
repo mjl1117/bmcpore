@@ -47,7 +47,9 @@ def resolve_positions(name: str, pore: Sequence[int], selected: Sequence[int]) -
     """The sorted, de-duplicated positions a tier's position-set name stands for.
 
     `pore` is the scanned pore positions (`pore_positions`), never the restraint anchors. `all` is every
-    position under consideration, the union of `pore` and `selected`.
+    position under consideration, the union of `pore` and `selected`: a docking tier's position set.
+    It is NOT stage 08's `all` scope (every standard reference residue present in every chain, ~88),
+    which does not go through this function.
     """
     pore_set, selected_set = set(pore), set(selected)
     if name == "pore":

@@ -5,6 +5,7 @@ Pure: nothing here imports PyRosetta. The PyRosetta-dependent modules are parame
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -56,12 +57,22 @@ def classify_clash(score: VariantScore, threshold: float) -> bool:
     return score.fa_rep > threshold * abs(score.total)
 
 
-def trial_spread(trials: Sequence[float]) -> float:
-    """Spread (max minus min) across independent trials.
+def usable_trials(trials: Sequence[float]) -> list[float]:
+    """The trials that produced a number, in order. A NaN trial is a failed one and carries no data."""
+    return [t for t in trials if not math.isnan(t)]
 
-    One trial cannot measure convergence, so it returns NaN ("no data") rather than 0.0,
-    which would read as a measured perfect agreement.
+
+def trial_spread(trials: Sequence[float]) -> float:
+    """Spread (max minus min) across the trials that produced a number.
+
+    A failed (NaN) trial is left out, wherever it sits: the spread of 49 good trials is a real
+    measurement of 49 trials, and ``max``/``min`` over a list holding NaN would instead answer by the
+    NaN's position (they keep the first element when every comparison is False), understating the
+    spread in some orders. Fewer than two usable trials cannot measure convergence, so the answer is
+    NaN ("no data"), never 0.0, which would read as a measured perfect agreement. The count the
+    spread rests on is ``len(usable_trials(trials))``.
     """
-    if len(trials) == 1:
+    usable = usable_trials(trials)
+    if len(usable) < 2:
         return float("nan")
-    return max(trials) - min(trials)
+    return max(usable) - min(usable)

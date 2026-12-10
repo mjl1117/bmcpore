@@ -13,11 +13,16 @@ a standard reference residue (``conservation.csv``'s ``ref_standard``) that is p
 equivalent chain of ``prepared.pdb``. The two are different artifacts. The scope is in the output's
 name, in the manifest params and in the checkpoint's path, so neither invalidates the other.
 
+Scope names. ``all`` here is every standard reference residue present in every equivalent chain (the
+~88 for PduA, an ML training set). It is NOT :func:`bmcpore.scan.resolve_positions` ``"all"``, which is
+pore ∪ selected, a docking tier's position set. ``selected`` here is the stage-04 targets plus
+``pore_positions``, i.e. what ``resolve_positions("all", ...)`` returns, by design.
+
 Columns (``COLUMNS``): ``ddg_reu`` is the assembly's ddG, the cost of **six** substitutions (one per
 chain), positive meaning destabilising. ``ddg_per_chain_reu`` is that same number shared out per
 chain; see :func:`_row` for why it is not the ddG of mutating a single chain. ``dg_wt_local_reu`` and
 ``dg_variant_reu`` are the two totals the ddG is the difference of, ``fa_rep`` is the kept mutant
-trial's repulsive term, ``trial_spread`` is the max minus min over the mutant's trials, and
+trial's repulsive term, ``trial_spread`` is the max minus min over the mutant's usable (non-NaN) trials and ``n_trials`` is that usable count, not the configured one, and
 ``clash_dominated`` is :func:`bmcpore.rosetta.protocol.classify_clash` on the mutant. Clash-dominated
 rows are reported, never dropped: they are the most destabilising substitutions and the row count is
 ``19 x n_positions`` with nothing removed.
@@ -58,7 +63,7 @@ from Bio.SeqUtils import seq1
 
 from bmcpore.config import RegimeConfig, StageResult
 from bmcpore.io import RowCheckpoint, is_current, write_manifest
-from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore, classify_clash, trial_spread
+from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore, classify_clash, trial_spread, usable_trials
 from bmcpore.rosetta.variants import ddg, score_variant
 from bmcpore.scan import enumerate_variants, resolve_positions
 from bmcpore.stages.common import StageIO, invalidate
@@ -158,7 +163,7 @@ def _row(position: int, ref_aa: str, mut_aa: str, baseline: VariantScore, mutant
         "fa_rep": _cell(mutant.fa_rep),
         "trial_spread": _cell(trial_spread(mutant.trials)),
         "clash_dominated": str(classify_clash(mutant, protocol.clash_fa_rep_fraction)),
-        "n_trials": protocol.n_trials,
+        "n_trials": len(usable_trials(mutant.trials)),
         "scope": scope,
     }
 

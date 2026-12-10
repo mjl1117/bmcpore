@@ -236,8 +236,9 @@ def _keep_best(scored: Sequence[tuple[float, float]]) -> int | None:
     different things for the same facts.
 
     When no trial produced a number the variant has no score at all (``None``; the caller reports
-    NaN, never 0.0). The NaN stays in the reported ``trials`` tuple, where ``trial_spread`` turns it into NaN
-    in turn, so a failed trial is visible downstream rather than silently dropped.
+    NaN, never 0.0). The NaN stays in the reported ``trials`` tuple, where ``trial_spread`` and
+    ``usable_trials`` leave it out of the spread and the usable count, so a failed trial is visible downstream
+    (fewer usable trials than configured) rather than silently dropped.
     """
     usable = [i for i, pair in enumerate(scored) if not isnan(pair[0])]
     if not usable:

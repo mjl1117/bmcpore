@@ -58,6 +58,7 @@ class FakeScorer:
         self.nan = set()            # (position, aa) with no score
         self.clash = set()          # (position, aa) whose fa_rep is huge
         self.identical_trials = False
+        self.bad_trial = set()      # (position, aa) whose FIRST trial failed but whose total is kept
         self.die_after = None       # raise after this many mutant calls have been made
 
     def mutants(self):
@@ -74,6 +75,8 @@ class FakeScorer:
             return VariantScore(math.nan, math.nan, (math.nan,) * n)
         t = total(pos, aa)
         trials = (t,) * n if self.identical_trials else tuple(t + 0.1 * k for k in range(n))
+        if (pos, aa) in self.bad_trial:
+            trials = (math.nan,) + trials[1:]
         if mutant:
             on_best(SimpleNamespace(tag=f"{pos}{aa}"))
         return VariantScore(t, 90.0 if (pos, aa) in self.clash else 1.0, trials)
@@ -236,6 +239,23 @@ def test_a_measured_zero_spread_is_written_as_zero_and_stays_distinct_from_no_da
     assert {r["trial_spread"] for r in raw_rows(world)} == {"0.0"}
     assert (table(world)["trial_spread"] == 0.0).all()
     assert not table(world)["trial_spread"].isna().any()
+
+
+def test_n_trials_reports_the_usable_trials_and_the_spread_rests_on_them(world):
+    world.scorer.bad_trial = {(6, "A")}
+    world.run(cfg=make_cfg(n_trials=4))
+    df = table(world)
+    bad = df.query("residue_num == 6 and mut_aa == 'A'").iloc[0]
+    good = df.query("residue_num == 6 and mut_aa == 'C'").iloc[0]
+    assert good["n_trials"] == 4 and good["trial_spread"] == pytest.approx(0.3)
+    assert bad["n_trials"] == 3 and bad["trial_spread"] == pytest.approx(0.2)   # trials 0.1..0.3 survive
+
+
+def test_a_variant_with_no_score_reports_zero_usable_trials(world):
+    world.scorer.nan = {(6, "A")}
+    world.run()
+    row = table(world).query("residue_num == 6 and mut_aa == 'A'").iloc[0]
+    assert row["n_trials"] == 0 and math.isnan(row["trial_spread"])
 
 
 def test_a_variant_that_fails_to_score_is_nan_in_every_derived_column_and_has_no_pose(world):

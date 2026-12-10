@@ -6,7 +6,7 @@ import math
 import pytest
 
 from bmcpore.config import load_config
-from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore, classify_clash, trial_spread
+from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore, classify_clash, trial_spread, usable_trials
 
 from .conftest import CONFIGS
 
@@ -67,3 +67,16 @@ def test_protocol_equality_and_hash_follow_its_values():
     b = ScoreProtocol.from_config(load_config(CONFIGS / "pdua.yaml"))
     assert a == b and hash(a) == hash(b)
     assert a != ScoreProtocol(**{**a.__dict__, "seed": a.seed + 1})
+
+
+@pytest.mark.parametrize("trials", [[math.nan, 1.0, 2.0], [1.0, math.nan, 2.0], [1.0, 2.0, math.nan]])
+def test_a_failed_trial_is_left_out_of_the_spread_wherever_it_sits(trials):
+    # max/min keep the first element when every comparison with NaN is False, so the unfixed
+    # function answered nan, 1.0 and 1.0 for these three orders; the spread of 1.0 and 2.0 is 1.0.
+    assert trial_spread(trials) == 1.0
+    assert usable_trials(trials) == [t for t in trials if not math.isnan(t)]
+
+
+@pytest.mark.parametrize("trials", [[math.nan, math.nan], [math.nan, 5.0], [5.0, math.nan], [math.nan]])
+def test_fewer_than_two_usable_trials_is_no_data_not_zero(trials):
+    assert math.isnan(trial_spread(trials))
