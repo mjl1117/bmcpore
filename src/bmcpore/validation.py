@@ -109,10 +109,10 @@ import pandas as pd
 from scipy.stats import mannwhitneyu, spearmanr
 
 from bmcpore.align import find_reference_row
-from bmcpore.conservation import conservation_table
+from bmcpore.conservation import STANDARD_AAS, conservation_table
 from bmcpore.fasta import Record
 
-STANDARD = "ACDEFGHIKLMNPQRSTVWY"
+STANDARD = "".join(STANDARD_AAS)  # one alphabet, defined in conservation
 NEIGHBOUR_RADIUS = 10.0  # angstroms
 ALPHA = 0.05
 _THREE_TO_ONE = {

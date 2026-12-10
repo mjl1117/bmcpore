@@ -10,8 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .config import TIER_POSITION_SETS, DockingCfg
-
-AMINO_ACIDS = "ACDEFGHIKLMNPQRSTVWY"
+from .conservation import STANDARD_AAS
 
 
 @dataclass(frozen=True)
@@ -38,9 +37,9 @@ def enumerate_variants(positions: Sequence[int], ref_aa: Mapping[int, str]) -> l
         if pos not in ref_aa:
             raise KeyError(f"no wild-type residue known for position {pos}")
         wt = ref_aa[pos]
-        if wt not in AMINO_ACIDS:
+        if wt not in STANDARD_AAS:  # a list, so membership is per residue, never a substring
             raise ValueError(f"position {pos}: wild type {wt!r} is not one of the 20 standard residues")
-        variants.extend(Variant(pos, wt, aa) for aa in AMINO_ACIDS if aa != wt)
+        variants.extend(Variant(pos, wt, aa) for aa in STANDARD_AAS if aa != wt)
     return variants
 
 

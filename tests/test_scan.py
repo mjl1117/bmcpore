@@ -35,6 +35,22 @@ def test_enumeration_excludes_the_wild_type_residue():
     assert all(v == Variant(40, "S", v.mut_aa) for v in vs)
 
 
+# Deliberate independent oracle: the 20 standard residues are a fact about biology, not about scan.py.
+TWENTY = set("ACDEFGHIKLMNPQRSTVWY")
+
+
+@pytest.mark.parametrize("wt", sorted(TWENTY))
+def test_enumeration_yields_exactly_the_other_nineteen_standard_residues(wt):
+    assert {v.mut_aa for v in enumerate_variants([7], {7: wt})} == TWENTY - {wt}
+
+
+@pytest.mark.parametrize("bad", ["", "AC", "a", "XZ", "B"])
+def test_enumeration_refuses_an_empty_multi_letter_or_nonstandard_wild_type(bad):
+    # "" and "AC" are substrings of the alphabet string and once slipped through, yielding 20 variants.
+    with pytest.raises(ValueError, match="standard"):
+        enumerate_variants([40], {40: bad})
+
+
 def test_enumeration_covers_each_position_once_even_when_listed_twice():
     vs = enumerate_variants([40, 41, 40], {40: "S", 41: "G"})
     assert len(vs) == 38
@@ -66,9 +82,11 @@ def test_each_position_set_resolves_to_its_own_positions():
     assert resolve_positions("all", pore, selected) == [37, 40, 55, 79]
 
 
-def test_every_name_the_config_allows_resolves():
-    for name in TIER_POSITION_SETS:
-        resolve_positions(name, [1], [2])
+def test_every_name_the_config_allows_resolves_to_its_expected_set():
+    expected = {"pore": [1, 2], "selected": [2, 3], "selected_minus_pore": [3], "all": [1, 2, 3]}
+    assert set(expected) == set(TIER_POSITION_SETS)
+    for name, want in expected.items():
+        assert resolve_positions(name, [1, 2], [2, 3]) == want
 
 
 def test_an_unknown_position_set_is_refused_not_resolved_to_nothing():
@@ -137,6 +155,12 @@ def test_promotion_scales_with_the_spread_at_any_magnitude():
 
 def test_an_effect_equal_to_the_spread_is_inside_the_noise():
     assert should_promote(wt_dg=-5.0, variant_dgs=[-7.0], trial_spread=2.0) is False
+
+
+def test_effects_are_compared_individually_not_summed():
+    # each effect (1.0) is inside the spread (1.5); their sum (3.0) is not. Summing would over-promote.
+    assert should_promote(wt_dg=0.0, variant_dgs=[-1.0, -1.0, -1.0], trial_spread=1.5) is False
+    assert should_promote(wt_dg=0.0, variant_dgs=[-1.0, -1.0, -2.0], trial_spread=1.5) is True
 
 
 def test_the_largest_effect_decides_in_either_direction():

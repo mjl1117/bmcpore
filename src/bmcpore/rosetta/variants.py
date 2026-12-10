@@ -30,13 +30,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from math import isnan
 
+from bmcpore.conservation import STANDARD_AAS
 from bmcpore.numbering import is_blank_icode
 from bmcpore.rosetta.protocol import ScoreProtocol, VariantScore
 from bmcpore.rosetta.session import init_session
 
 #: Canonical one-letter codes ``score_variant`` will mutate to. ``target_aa`` is the wild-type
 #: residue for a baseline and a substitution for a mutant, so the same set admits both.
-CANONICAL_AAS = "ACDEFGHIKLMNPQRSTVWY"
+CANONICAL_AAS = "".join(STANDARD_AAS)  # one alphabet, defined in conservation
 
 # A trial's seed is ``protocol.seed * _SEED_STRIDE + trial_index``, reduced modulo _SEED_MODULUS.
 # The stride is prime and far larger than any plausible trial count, so the per-trial streams of
