@@ -735,7 +735,10 @@ def dock_variant(
         _UNCONSTRAINED_TRANSLATION_FACTOR if mode == "unconstrained" else 1.0
     )
     placements: list[tuple[float, np.ndarray]] = []
-    sampled: list = []
+    # The FIRST trajectory's pose, and only it: the fallback below reads nothing else, and holding
+    # every trajectory's pose would pin 100 copies of a 535-residue hexamer in memory at primary
+    # depth, 500 at the `wide` tier's.
+    first_pose: list = []
     kept: dict = {}
 
     def one_trajectory(seed):
@@ -747,7 +750,8 @@ def dock_variant(
         strip_constraints(trial)
         # Recorded before the scoring, because a pose that scores no interface is still a pose, and
         # where the search left the ligand is the finding in exactly that case.
-        sampled.append(trial)
+        if not first_pose:
+            first_pose.append(trial)
         dg = interface_dg(trial, ligand_resnum, sampling_sfxn)
         placements.append((dg, _residue_coords(trial, ligand_resnum)))
         # The middle value is what is kept and compared; the third is the fa_rep slot of the shared
@@ -755,7 +759,7 @@ def dock_variant(
         return trial, dg, float("nan")
 
     score = _run_trials(seeds, one_trajectory, lambda best: kept.update(_measure(best, ligand_resnum, cfg, frame)))
-    if not kept and sampled:
+    if not kept and first_pose:
         # Every trajectory ran and produced a pose, but none produced an interface energy: the
         # ligand ended up somewhere with nothing to score, which is the funnel ball's solvent part
         # or an unconstrained search that found no site. The placement IS the result here -- 17 A
@@ -766,14 +770,22 @@ def dock_variant(
         # energy anywhere there is nothing to rank by, and inventing a ranking -- nearest the pore,
         # lowest total pose energy -- would be this function making up a criterion, the second
         # dominated by the six protein chains rather than the ligand. Seed order is deterministic,
-        # so the choice is reproducible, and `ligand_rmsd` over `placements` already says whether
-        # the trajectories agreed about where the ligand went.
-        kept.update(_measure(sampled[0], ligand_resnum, cfg, frame))
+        # so the choice is at least reproducible.
+        #
+        # **No agreement signal is available in this state, and that is a known absence.**
+        # `ligand_rmsd` cannot supply one: `convergence_rmsd` ranks placements by interface energy
+        # and drops those without one, so with no trajectory scoring it has fewer than two usable
+        # placements and returns NaN by its own rule -- always, here. So a reader cannot tell this
+        # one described placement from a consensus of all of them, and must not read it as one. An
+        # agreement measure over unscored placements would need `convergence_rmsd` to rank by
+        # something other than energy, which is a design change and is parked for the stage 10-11
+        # plan rather than taken here. The NaN is pinned by a test so the absence stays visible.
+        kept.update(_measure(first_pose[0], ligand_resnum, cfg, frame))
     # No trajectory ran at all: there is no pose, so nothing is described. None, not 0 and not
     # False, for the two fields that cannot carry a NaN; see DockResult.
     #
     # RETIRED IN PLACE, not a live path. `trajectory_seeds` refuses a count below 1, and a
-    # trajectory that runs always leaves a pose in `sampled`, so after the branch above `kept` is
+    # trajectory that runs always leaves a pose in `first_pose`, so after the branch above `kept` is
     # never empty and this fallback is unreachable through `dock_variant`. It was already
     # unreachable before `interface_dg` learned to return NaN -- the analyzer's 0.0 meant no
     # trajectory ever reported "no number" -- and only a monkeypatched `interface_dg` ever reached

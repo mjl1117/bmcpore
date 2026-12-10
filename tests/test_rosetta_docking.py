@@ -979,24 +979,12 @@ def test_a_run_where_no_trajectory_scored_an_interface_still_describes_where_the
     assert result.on_concave_face is not None
     assert not math.isnan(result.min_distance_to_pore)
     assert not math.isnan(result.distance_from_axis)
-
-
-def test_the_no_pose_state_is_contacts_none_and_not_a_nan_energy():
-    """Pure, and the contract a consumer reads. The two signals are no longer the same check.
-
-    0 contacts and False for the face would each read as a measurement — a ligand touching nothing,
-    on the convex side — of a pose that was never found, which is the reading this project's NaN
-    rule forbids. A NaN energy no longer implies it: `interface_dg` returns NaN for a real pose with
-    nothing to score.
-    """
-    no_pose = DockResult(float("nan"), float("nan"), float("nan"), None, float("nan"), None, ())
-    touched_nothing = DockResult(float("nan"), 11.3, 17.462, False, 0.4, 0, (float("nan"),))
-
-    assert no_pose.contacts is None and no_pose.on_concave_face is None
-    assert touched_nothing.contacts == 0 and touched_nothing.on_concave_face is False
-    # Both have a NaN energy, so the energy cannot be what tells them apart.
-    assert math.isnan(no_pose.interface_dg) and math.isnan(touched_nothing.interface_dg)
-    assert (no_pose.contacts is None) is not (touched_nothing.contacts is None)
+    # And NO agreement signal comes with it. `convergence_rmsd` ranks placements by interface energy
+    # and drops the ones without one, so here it has fewer than two usable placements and returns
+    # NaN by its own rule -- always, in this state, not by chance on this fixture. Pinned because the
+    # described placement is one trajectory's and must not be read as a consensus of all of them.
+    assert math.isnan(result.ligand_rmsd)
+    assert len(result.trajectories) == 2       # two ran; none of them scored
 
 
 @pytest.mark.rosetta

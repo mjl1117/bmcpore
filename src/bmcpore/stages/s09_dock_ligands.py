@@ -111,16 +111,20 @@ scores no interface, and reads exactly like a genuine non-binder. So, in this ta
 * ``contacts == 0``, ``interface_dg`` **empty** — **the ligand left the protein.** In the funnel mode
   it is in the solvent part of the restraint ball. This is a property of the restraint's geometry, not
   a measurement of the variant, and must not be read as "this variant does not bind".
-* ``contacts > 0``, ``interface_dg`` a number — the ligand is on the protein and the energy is a
-  result about the variant, however weak. The ordinary row.
+* ``contacts >= 0``, ``interface_dg`` a number — the energy is a result about the variant, however
+  weak. The ordinary row. ``contacts == 0`` beside a real energy is NOT a contradiction: the
+  analyzer's interface definition is not the 4.5 Å heavy-atom cutoff, so it can score an interface
+  the geometric test does not register. Measured on this project's own cone fixture at
+  ``contacts = 0`` with ``interface_dg = 0.019829``.
 * ``contacts > 0``, ``interface_dg`` **empty** — **the two measures disagree: a grazing placement.**
   See below; the stage counts these rows and warns.
 * ``contacts`` **empty** — no trajectory produced a pose at all, so there is nothing to describe. Not
   ``0``. Unreachable through ``dock_variant`` today, which always runs at least one trajectory; it
   stays in the table because it is ``DockResult``'s declared state.
 
-Note that ``contacts``, not the energy, is what separates those: an empty ``interface_dg`` appears in
-three of the four rows.
+Note that ``contacts``, not the energy, is what separates the three no-energy rows from each other,
+while the *energy* is what separates them from the ordinary row: an empty ``interface_dg`` appears in
+three of the four, and ``contacts == 0`` in two.
 
 The third state: contacts without an interface
 ----------------------------------------------
@@ -347,6 +351,12 @@ def _row(job: DockJob, result: DockResult, pore_diameter: float) -> dict:
         "on_concave_face": _optional(result.on_concave_face),
         "ligand_rmsd": _cell(result.ligand_rmsd),
         "contacts": _optional(result.contacts),
+        # The trajectories that produced an ENERGY, which since round 4 is not the same as the
+        # trajectories that produced a pose: a row describing a real placement whose analyzer found
+        # no interface carries 0 here. So `n_trajectories == 0` beside a measured `contacts` and a
+        # measured `distance_from_axis` is consistent and not a contradiction -- it says the
+        # placement is one trajectory's and no energy was obtained from any of them. A zero here
+        # with an empty `contacts` is the no-pose row instead.
         "n_trajectories": len(usable_trials(result.trajectories)),
         "trial_spread": _cell(trial_spread(result.trajectories)),
         "pore_diameter": _cell(pore_diameter),
@@ -672,7 +682,7 @@ def _write_table(path: Path, rows: list[dict], columns: list[str]) -> None:
 # ── promotion ─────────────────────────────────────────────────────────────────────────────────────
 
 def contacts_without_interface(rows: list[dict]) -> list[dict]:
-    """The rows whose two measures disagree: real contacts and an interface energy of exactly 0.0.
+    """The rows whose two measures disagree: real contacts and no interface energy at all.
 
     ``count_contacts`` is a 4.5 Å geometric test; ``interface_dg`` comes from
     ``InterfaceAnalyzerMover``, which reports no interface at all. Atoms inside the cutoff with no
@@ -857,6 +867,18 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     # so the question is usually asked before the inputs exist. A real run raises; a dry run reports.
     tier_ligands = {name: _ligands_of(cfg, tier) for name, tier in cfg.docking.tiers.items()}
     every_ligand = sorted({name for names in tier_ligands.values() for name in names})
+    if not every_ligand:
+        # A config with no tiers, or tiers naming no ligand, configures nothing to dock. Refused
+        # here rather than running to a confusing end: there is no ligand to load the prepared
+        # assembly with for the reference aperture, so without this the stage died on an IndexError
+        # three hundred lines later. Empty output would be worse -- a docking.csv with no rows reads
+        # as "nothing passes the pore", which is the project's central claim stated by accident.
+        raise ValueError(
+            f"{STAGE}: docking.tiers configures no ligand to dock "
+            f"({len(cfg.docking.tiers)} tier(s)), so there is nothing for this stage to do. "
+            f"Name at least one tier with at least one ligand, or run the pipeline with "
+            f"--until 08_ddg_scan."
+        )
     missing = _missing_inputs(io, scope, every_ligand)
     if missing:
         text = "; ".join(f"{path} is missing; run {stage} first" for path, stage in missing)
@@ -980,9 +1002,10 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     disagreeing = contacts_without_interface(table)
     if disagreeing:
         logger.warning(
-            "%s: %d of %d rows report contacts with an interface energy of exactly 0.0. "
-            "InterfaceAnalyzerMover returns 0.0 when it finds no interface, so those energies are a "
-            "sentinel and not a measurement; do not average them with real ones. "
+            "%s: %d of %d rows report contacts with no interface energy at all. The contact count "
+            "is geometric (4.5 A) while InterfaceAnalyzerMover found no interface to score, so the "
+            "ligand is in a grazing placement -- a fact about the restraint's geometry, not about "
+            "the variant. A high count means the restraint needs looking at. "
             "First: %s%s%s %s at %s.",
             STAGE, len(disagreeing), len(table), disagreeing[0]["ref_aa"],
             disagreeing[0]["residue_num"], disagreeing[0]["mut_aa"], disagreeing[0]["ligand"],

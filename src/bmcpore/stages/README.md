@@ -29,12 +29,13 @@ The funnel restraint is a ball, and a ball is the wrong shape for a funnel: at l
 | `site` | `contacts` | `interface_dg` | What it means |
 |---|---|---|---|
 | `funnel` | `0` | empty | **The ligand left the protein** — it is in the solvent part of the restraint ball. A property of the restraint's geometry, not a measurement of the variant, and not evidence that the variant does not bind. The placement fields still describe where it went, because that is the result in this case |
-| any | `> 0` | a number | The ligand is on the protein and the energy is a result about the variant, however weak. The ordinary row |
+| any | `>= 0` | a number | The energy is a result about the variant, however weak. The ordinary row. `contacts == 0` beside a real energy is **not** a contradiction — the analyzer's interface definition is not the 4.5 Å heavy-atom cutoff, so it can score an interface the geometric test does not register. Measured on this project's own cone fixture at `contacts = 0`, `interface_dg = 0.019829` |
 | any | `> 0` | empty | **The two measures disagree: a grazing placement.** `contacts` is a 4.5 Å geometric test, while `InterfaceAnalyzerMover` found no interface to score. Measured on wild-type 3NGK with 12PD in funnel mode: 2 contacts and no interface. The stage counts these rows (`meta["n_contacts_without_interface"]`) and logs a warning — not to guard a misreading, which the empty field now does, but to audit the restraint: a high count means the restraint is putting ligands somewhere grazing |
 | any | empty | empty | No trajectory produced a pose, so there is nothing to describe. Not `0`, and not `False` for `on_concave_face`. Unreachable through `dock_variant`, which always runs at least one trajectory; it stays here because it is `DockResult`'s declared state |
 
-`contacts`, not the energy, is what separates these: an empty `interface_dg` appears in three of the
-four rows. **An empty `interface_dg` is never a measured zero.** `InterfaceAnalyzerMover` returns
+`contacts` is what separates the three no-energy rows from each other, and the energy is what
+separates them from the ordinary row: an empty `interface_dg` appears in three of the four, and
+`contacts == 0` in two. **An empty `interface_dg` is never a measured zero.** `InterfaceAnalyzerMover` returns
 `0.0` when it finds no interface, and `bmcpore.rosetta.docking.interface_dg` used to pass that
 through; it now returns NaN instead, decided on the analyzer's own `get_num_interface_residues()`
 report and never on the returned number. The old `0.0` was the worst possible value to leave in: an

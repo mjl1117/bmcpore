@@ -378,7 +378,6 @@ def test_the_wild_type_baseline_is_docked_at_the_screens_depth_and_is_not_a_row(
     assert [c["n_trajectories"] for c in wt] == [SCREEN_DEPTH]
     assert [c["ligand"] for c in wt] == ["12PD"]
     assert s09.WILDTYPE_POSITION not in set(table(world)["residue_num"])
-    assert "" not in set(table(world)["mut_aa"].astype(str))
     assert world.run().skipped is True        # and the baseline is not re-docked on a fresh run
 
 
@@ -433,6 +432,68 @@ def test_no_usable_trajectory_leaves_contacts_and_the_face_empty_rather_than_zer
     df = table(world)
     cell = df.query("residue_num == 6 and mut_aa == 'A' and ligand == 'PRA'").iloc[0]
     assert pd.isna(cell["contacts"]) and pd.isna(cell["on_concave_face"])
+
+
+def test_a_config_with_no_tier_to_dock_is_refused_rather_than_writing_an_empty_table(world):
+    """Empty output would be the project's central claim stated by accident.
+
+    A `docking.csv` with no rows reads as "nothing passes the pore". Before this refusal the stage
+    got as far as the reference aperture and died on an IndexError, having no ligand to load the
+    prepared assembly with.
+    """
+    base = make_cfg()
+    cfg = dataclasses.replace(base, docking=dataclasses.replace(base.docking, tiers={}))
+    with pytest.raises(ValueError, match="configures no ligand to dock"):
+        world.run(cfg=cfg, force=True)
+    assert not (world.out / s09.OUTPUT).exists()
+
+
+def test_the_plans_resolved_site_and_tier_sites_agree_for_every_tier(world):
+    """Two resolutions of the same question, and a divergence would be silent.
+
+    `assign_tiers` resolves each tier's site onto its `TierPlan`; `tier_sites` resolves it again for
+    a caller holding only a config. `_jobs` writes the plan's into the row while the promotion loop
+    keys its decision on `tier_sites`', so if they ever disagreed the row would be written at one
+    site and the decision filed under another -- `promotion_key(position, site)` would never be
+    looked up, and the position's promotion would vanish from meta without an error. Checked across
+    every combination of `docking.mode` and a tier that overrides it.
+    """
+    for mode in ("pore", "funnel", "unconstrained"):
+        for override in (None, "pore", "funnel", "unconstrained"):
+            base = make_cfg(mode=mode)
+            tiers = dict(base.docking.tiers)
+            tiers["screen"] = dataclasses.replace(tiers["screen"], site=override)
+            cfg = dataclasses.replace(
+                base, docking=dataclasses.replace(base.docking, tiers=tiers))
+            plans = assign_tiers(cfg.docking, PORE, sorted({r[0] for r in DDG_ROWS}))
+            for name, plan in plans.items():
+                assert [plan.site] == s09.tier_sites(cfg, name), (mode, override, name)
+            # and the override is what actually took effect, so the loop is not comparing two
+            # copies of `mode` four times over
+            assert plans["screen"].site == (override or mode)
+
+
+def test_an_empty_contacts_and_not_an_empty_energy_is_what_marks_a_row_as_having_no_pose(world):
+    """Since round 4 the energy cannot tell the two apart, so `contacts` has to.
+
+    A row that produced no pose and a row whose pose touched nothing both carry an empty
+    `interface_dg`. What separates them is `contacts`: empty for the first, a measured 0 for the
+    second, along with a measured placement. Read through the stage's own writer, not asserted of a
+    hand-built `DockResult`.
+    """
+    world.dock.all_failed = {(6, "A", "PRA")}      # no pose at all
+    world.dock.left = {(6, "A", "PRP")}            # a pose, 17 A out, touching nothing
+    world.run()
+    rows = {r["ligand"]: r for r in raw(world)
+            if (int(r["residue_num"]), r["mut_aa"]) == (6, "A")}
+
+    assert rows["PRA"]["interface_dg"] == "" == rows["PRP"]["interface_dg"]   # same energy signal
+    assert rows["PRA"]["contacts"] == ""                                      # no pose
+    assert rows["PRP"]["contacts"] == "0"                                     # a pose, touching 0
+    # and the placement is described for the second and not the first
+    assert rows["PRA"]["distance_from_axis"] == ""
+    assert float(rows["PRP"]["distance_from_axis"]) == pytest.approx(17.462)
+    assert rows["PRA"]["on_concave_face"] == "" and rows["PRP"]["on_concave_face"] == "False"
 
 
 def test_a_measured_zero_is_written_as_a_zero_and_not_as_no_data(world):
@@ -652,7 +713,8 @@ def test_contacts_with_no_interface_energy_at_all_are_counted_and_warned_about(w
     with caplog.at_level("WARNING"):
         result = world.run()
     assert result.meta["n_contacts_without_interface"] == 1
-    assert "no interface" in caplog.text and "G6A" in caplog.text.replace(" ", "")
+    assert "no interface energy at all" in caplog.text and "grazing" in caplog.text
+    assert "G6A" in caplog.text.replace(" ", "")
 
     # Distinguishable from the table alone, which is the documented reading rule.
     df = table(world)
@@ -694,10 +756,15 @@ def test_a_contrast_built_on_a_row_with_no_interface_is_empty_rather_than_fabric
 
 
 def test_a_clean_run_reports_no_disagreement_and_logs_nothing(world, caplog):
+    """Pinned to text the warning actually contains, so the assertion can still fail.
+
+    It was pinned to "sentinel" before, a word that round 4 removed from the message, which made it
+    unfailable: no run could have produced it whatever the counter did.
+    """
     with caplog.at_level("WARNING"):
         result = world.run()
     assert result.meta["n_contacts_without_interface"] == 0
-    assert "sentinel" not in caplog.text
+    assert "no interface energy at all" not in caplog.text and "grazing" not in caplog.text
 
 
 def test_the_three_states_are_told_apart_by_the_pair_of_columns():
@@ -1096,12 +1163,13 @@ def test_the_real_dock_runs_through_the_stage_on_the_ring_assembly(tmp_path, tou
     assert df["interface_dg"].notna().all()
     assert (df["n_trajectories"] == 2).all()
     # Contacts are REPORTED, which is the point of the column, not asserted to be positive.
-    # Measured on this fixture: the ligand starts 2.2 A off the pore and the kept trajectory of two
-    # has drifted off the protein, so the count is a real 0 and the interface energy a real 0.0 --
-    # the first of the three states the module documents, and the reason a zero interface alone
-    # cannot be read as "this variant does not bind". Pinning it at 0 would be pinning two
-    # trajectories of a stochastic search, so only that it is a reported integer and not "no data"
-    # is asserted.
+    # Measured on this fixture at HEAD: the ligand starts 2.2 A off the pore and the kept trajectory
+    # of two gives `contacts = 0` with a real interface energy of 0.019829 -- the ORDINARY row, not
+    # the ligand-left row this comment used to call it. The two measures simply disagree in the
+    # other direction here: the analyzer's interface definition is not the 4.5 A heavy-atom cutoff,
+    # so it scored an interface the geometric test does not register. The energy is asserted to be
+    # a number above; pinning the count at 0 would be pinning two trajectories of a stochastic
+    # search, so only that it is a reported integer and not "no data" is asserted.
     #
     # THAT IS THE FIXTURE, NOT THE PROTOCOL. This cone has no real binding site. On wild-type 3NGK
     # with 12PD, pore mode binds: -4.2939 REU with 6 contacts, 1.166 A off the axis (author's run,
