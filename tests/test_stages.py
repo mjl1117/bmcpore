@@ -21,6 +21,7 @@ from bmcpore.io import is_current, write_manifest
 from bmcpore.stages import STAGES, StageIO, manifest_path_for
 from bmcpore.stages import s01_fetch_homologs as s01
 from bmcpore.stages import s02_align as s02
+from bmcpore.stages import s09_dock_ligands as s09
 from bmcpore.uniprot import FetchError
 
 from .conftest import CONFIGS
@@ -351,6 +352,28 @@ def test_s01_from_file_dry_run_reads_and_writes_nothing(fetch, committed, tmp_pa
     res = s01.run(make_cfg(), StageIO(tmp_path / "o", from_file=committed, dry_run=True))
     assert not (tmp_path / "o").exists()
     assert res.meta["would_run"] is True and res.meta["source"] == "committed_file"
+
+
+def test_stageio_for_regime_carries_scope():
+    assert StageIO.for_regime(make_cfg(), scope="all").scope == "all"
+    assert StageIO.for_regime(make_cfg()).scope == "selected"
+
+
+@pytest.mark.parametrize("io_scope, passed, table", [
+    ("all", None, "ddg_scan_all.csv"),
+    ("selected", None, "ddg_scan_selected.csv"),
+    ("all", "selected", "ddg_scan_selected.csv"),   # an explicit argument still wins over io
+])
+def test_a_scoped_stage_takes_its_scope_from_io_unless_one_is_passed(io_scope, passed, table, tmp_path):
+    """Observed through stage 09's own refusal, which names the stage-08 table it would need: the
+    file name is scope-templated, so the name in the report is the scope the stage actually used.
+    The third case is the one that would pass vacuously if `io` simply overrode the argument."""
+    io = StageIO(out_dir=tmp_path, dry_run=True, scope=io_scope)
+    args = (load_config(CONFIGS / "pdua.yaml"), io) if passed is None else (
+        load_config(CONFIGS / "pdua.yaml"), io, passed)
+    res = s09.run(*args)
+    assert res.meta["would_run"] is False
+    assert table in res.meta["blocked_by"]
 
 
 def test_stageio_for_regime_carries_from_file():

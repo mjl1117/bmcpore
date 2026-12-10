@@ -37,7 +37,9 @@ mkdir -p "$SHIM"
 for m in _pytest iniconfig packaging pluggy py.py pygments pytest; do ln -s "$SP/$m" "$SHIM/$m"; done
 ```
 
-then, from the repository root:
+then, from the repository root (every `<...>` is a placeholder for a path on your own machine —
+no absolute path from a developer's machine belongs in a committed file, and
+`tests/test_repo_docs.py` checks that none does):
 
 ```
 cd <repo> && \
@@ -92,7 +94,10 @@ commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m ne
 `6 passed`. A later snapshot (2026-12-09), once the `rosetta` marker existed, gave
 `692 passed, 20 deselected`, and `pytest -m rosetta` gave `13 passed`. A third snapshot
 (2026-12-10), with stage 09 in place, gave `1147 passed, 64 deselected`, and
-`pytest -m rosetta` gave `52 passed` in 80 s.
+`pytest -m rosetta` gave `52 passed` in 80 s. `--scope` was then wired onto the CLI and the
+documentation checks in `tests/test_repo_docs.py` added; a fourth snapshot the same day gave
+`1165 passed, 64 deselected`. Nothing added there is marked, so `pytest -m rosetta` was unchanged at
+`52 passed` and the deselected count did not move.
 
 The `rosetta` tests need no network and no committed structure: the assembly they score is built
 in memory from the PduA sequence, because no PDB file is committed here.

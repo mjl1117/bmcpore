@@ -27,13 +27,16 @@ Stages 10 (MPNN predictor) and 11 (epistasis) are a separate plan: different tec
 - Every new directory needs a `README.md` naming its files — `tests/test_directory_docs.py` enforces this and will fail the task that creates a directory without one.
 - `tests/test_docs_testing.py` pins the deselected test counts in `docs/testing.md`. Any task adding a `network`, `slow` or `rosetta` marked test updates that doc and those pins in the same commit.
 
-**Canonical test command:**
+**Canonical test command.** Plain `pytest` from the repository root, or, where pytest and Biopython
+live in different environments, the bridge `docs/testing.md` describes. Substitute your own paths —
+the placeholders below are not defaults, and no path from a developer's machine belongs in a
+committed file:
 
 ```bash
-cd /Users/matthew/Desktop/bmcpore && \
-PATH=/Users/matthew/miniforge3/envs/pyrosetta_env/bin:$PATH \
-PYTHONPATH=/private/tmp/claude-501/s/518697793300/scratchpad/pytestpath \
-/Users/matthew/miniforge3/envs/pyrosetta_env/bin/python -m pytest
+cd <repo> && \
+PATH=<env-with-the-dependencies>/bin:$PATH \
+PYTHONPATH=<pytest-shim-dir> \
+<env-with-the-dependencies>/bin/python -m pytest
 ```
 
 Baseline before Task 1: 639 passed, 7 deselected.

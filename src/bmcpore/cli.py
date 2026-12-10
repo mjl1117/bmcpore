@@ -4,7 +4,7 @@
 
     bmcpore stages
     bmcpore run <stage|all> --config PATH [--until STAGE] [--out DIR] [--force] [--dry-run]
-                            [--from-file FASTA]
+                            [--from-file FASTA] [--scope selected|all]
 
 The stage names are the keys of :data:`bmcpore.stages.STAGES`, spelled exactly (``02_align``, not
 an abbreviation or a prefixed variant). ``stages`` and ``run all`` both walk that one ordered
@@ -21,6 +21,14 @@ that it could not start; the report says why.
 
 ``--from-file`` is the explicit opt-in, for stage 01 (homolog fetch), to a committed homolog FASTA in place
 of the live UniProt query. Other stages ignore it. Stage 01 otherwise reaches the network.
+
+``--scope`` picks the position set the two scoped stages work on, one of
+:data:`bmcpore.stages.s08_ddg_scan.SCOPES` (``selected``, the pore positions, the default; or
+``all``, every resolvable position). Stage 08 (ddG scan) names its table after it and stage 09
+(docking) reads the table of the scope it is given, so one flag sets both and they cannot
+disagree; stages 01-07 ignore it. An unknown scope is a usage error (exit 2) naming the valid ones,
+decided against stage 08's own ``SCOPES`` so the command line cannot offer a scope the stage would
+refuse.
 """
 from __future__ import annotations
 
@@ -33,6 +41,7 @@ import yaml
 
 from bmcpore.config import ConfigError, RegimeConfig, StageResult, load_config
 from bmcpore.stages import STAGES, StageIO
+from bmcpore.stages.s08_ddg_scan import SCOPES
 
 ALL = "all"
 DEFAULT_OUT = Path("out")
@@ -83,6 +92,11 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="report what would run; write nothing, start no subprocess, make no request")
     r.add_argument("--from-file", type=Path, default=None,
                    help="stage 01 (homolog fetch): use this committed homolog FASTA instead of the live UniProt query")
+    # Not argparse `choices`: the message below names the stage the scope belongs to and reads like
+    # the unknown-stage error, and every usage error from this command goes through _usage_error.
+    r.add_argument("--scope", default=SCOPES[0],
+                   help=f"stages 08 (ddG scan) and 09 (docking): which position set to work on, one of "
+                        f"{', '.join(SCOPES)} (default: {SCOPES[0]}); other stages ignore it")
     r.add_argument("--traceback", action="store_true",
                    help="on a stage failure, re-raise with the full traceback instead of a one-line message")
     return p
@@ -155,7 +169,8 @@ def _summary(res: StageResult) -> str:
 
 
 def _run(cfg: RegimeConfig, names: list[str], args: argparse.Namespace) -> int:
-    io = StageIO.for_regime(cfg, root=args.out, force=args.force, dry_run=args.dry_run, from_file=args.from_file)
+    io = StageIO.for_regime(cfg, root=args.out, force=args.force, dry_run=args.dry_run,
+                            from_file=args.from_file, scope=args.scope)
     for name in names:
         try:
             res = STAGES[name](cfg, io)
@@ -182,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(STAGES))
         return 0
 
+    if args.scope not in SCOPES:
+        return _usage_error(f"unknown scope {args.scope!r}; valid scopes: {', '.join(SCOPES)}")
     plan = _plan(args.stage, args.until)
     if isinstance(plan, str):
         return _usage_error(plan)

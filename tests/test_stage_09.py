@@ -922,6 +922,21 @@ def test_a_parallel_site_tier_is_docked_reported_and_never_promoted_out_of(world
 # Resumability and currency
 # --------------------------------------------------------------------------------------------
 
+def test_the_module_docstring_spells_the_whole_checkpoint_key():
+    """The docstring named four of the five parts for as long as `site` had been in the key, which
+    is the defect this plan keeps paying for: prose that describes code it no longer matches. The
+    expected text is built from `_KEY` itself, so adding or dropping a part fails here until the
+    docstring is corrected, and the test cannot be satisfied by rewording.
+    """
+    assert s09._KEY == ("residue_num", "mut_aa", "ligand", "site", "tier")   # the behaviour under test
+    spelled = "(" + ", ".join(s09._KEY) + ")"
+    assert spelled in s09.__doc__
+    # and no shorter prefix is left standing elsewhere in the docstring, which is how the stale
+    # four-part spelling survived beside the correct one
+    for n in range(1, len(s09._KEY)):
+        assert "(" + ", ".join(s09._KEY[:n]) + ")" not in s09.__doc__
+
+
 def test_a_killed_run_resumes_without_redocking_what_it_already_did(world):
     world.dock.die_after = 5
     with pytest.raises(RuntimeError):

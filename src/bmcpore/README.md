@@ -6,7 +6,7 @@ The package. Modules are split by responsibility; the pipeline stages that compo
 | Path | Holds |
 |---|---|
 | `__init__.py` | Package version and public re-exports |
-| `cli.py` | The `bmcpore` command: builds a `StageIO` and calls a stage's `run()` |
+| `cli.py` | The `bmcpore` command: builds a `StageIO` — `--force`, `--dry-run`, `--from-file`, `--scope` — and calls a stage's `run()` |
 | `config.py` | The regime config schema and `load_config()`. Every YAML key is typed here |
 | `fasta.py` | FASTA reading and writing, and locating the reference by header field |
 | `uniprot.py` | UniProt and UniRef queries |

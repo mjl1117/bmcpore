@@ -351,14 +351,19 @@ def _write_table(path: Path, rows: list[dict]) -> None:
         raise
 
 
-def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *, scorer: Callable = score_variant,
+def run(cfg: RegimeConfig, io: StageIO, scope: str | None = None, *, scorer: Callable = score_variant,
         load_pose: Callable = _load_pose, dump_pose: Callable = _dump_pose) -> StageResult:
     """Scan ``scope``; no-op when current. See ``bmcpore.stages`` for ``io``.
+
+    ``scope`` defaults to ``io.scope`` (the CLI's ``--scope``, itself ``selected`` by default), so the
+    registry entry -- which is called as ``run(cfg, io)`` -- scans whatever the command line asked
+    for. Passing it explicitly still wins, which is how the tests drive both scopes.
 
     ``scorer``, ``load_pose`` and ``dump_pose`` are the PyRosetta seams: production passes nothing and
     gets the real ones, and the stage logic is tested through fakes. ``scorer`` is called exactly as
     :func:`bmcpore.rosetta.variants.score_variant` is.
     """
+    scope = io.scope if scope is None else scope
     name = output_for(scope)
     out = io.out_dir / name
     missing = _missing(io, scope)

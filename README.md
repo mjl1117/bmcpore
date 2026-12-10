@@ -1,9 +1,10 @@
 # bmcpore
 
-Per-residue conservation and coevolution analysis for bacterial microcompartment (BMC) shell
-proteins, built as numbered, idempotent, content-addressed pipeline stages. Its job is to narrow
-a 94-residue shell protein down to the positions worth putting through saturation mutagenesis and
-ligand docking.
+Per-residue conservation and coevolution analysis, saturation ddG and ligand docking for bacterial
+microcompartment (BMC) shell proteins, built as numbered, idempotent, content-addressed pipeline
+stages. The sequence half narrows a 94-residue shell protein down to the positions worth testing;
+the structure half then puts those positions through saturation mutagenesis and docks each of the
+three metabolites into every mutant pore.
 
 The worked target is **PduA** from *Salmonella enterica* serovar Typhimurium LT2
 (UniProt [P0A1C7](https://www.uniprot.org/uniprotkb/P0A1C7), PDB
@@ -21,9 +22,10 @@ it, and the ones upstream that hold the lining in place. If it is, the pore can 
 
 Testing that takes saturation mutagenesis and ligand docking at each candidate position against
 each of the three metabolites. That is too expensive to run across all 94 residues, so something
-has to choose the positions. That is what this repository does: conservation and coevolution
+has to choose the positions. So this repository does both halves. Conservation and coevolution
 across the BMC-H family reduce the protein to the positions where substitution is both plausible
-and likely to change the pore, and that set is the input to the docking work.
+and likely to change the pore (stages 01–05); the ddG scan and the docking campaign then take that
+set and measure it (stages 06–09).
 
 Coevolution is here for the same reason, and so is epistasis. They show which positions move
 together, which is how you arrive at a hypothesis worth testing. They do not test it. Docking a
@@ -39,13 +41,15 @@ State this once and rely on it everywhere:
 > has a gap to its left. Every table in this repository is indexed by `residue_num`; every
 > operation on an alignment matrix uses `msa_col`.
 
-## PyRosetta is not included and is not redistributable
+## You need your own PyRosetta licence
 
-**No PyRosetta code, Rosetta database file, weight set or `.params` file is committed here, and
-none ever will be.** PyRosetta is separately licensed and you must obtain your own copy from the Rosetta Commons. It
-is free for non-commercial users — academic institutions, non-profits and government — while
-commercial use, including fee-for-service work by academic users, requires a paid licence from the
-University of Washington CoMotion office (`license@uw.edu`).
+**Stages 08 and 09 will not run without one, stage 06 needs one for some regimes and stage 07 needs
+a Rosetta source release; this repository cannot give you any of them.** PyRosetta is
+separately licensed and is **not redistributable**: no PyRosetta code, Rosetta database file, weight
+set, `molfile_to_params.py` or `.params` file is committed here, and none ever will be. Obtain your
+own copy from the Rosetta Commons. It is free for non-commercial users — academic institutions,
+non-profits and government — while commercial use, including fee-for-service work by academic users,
+requires a paid licence from the University of Washington CoMotion office (`license@uw.edu`).
 
 - Download: https://rosettacommons.org/download/ (PyRosetta builds are also at https://www.pyrosetta.org)
 - Licence text: https://docs.rosettacommons.org/docs/latest/LICENSE
@@ -55,11 +59,38 @@ reported in Rosetta Commons forum guidance to come with the download rather than
 separate form, but sources conflict and older University of Washington pages still describe a form. Confirm the current terms on the official download page rather
 than relying on this paragraph.
 
-Stages 01–05 need no PyRosetta: they are pure sequence and coordinate analysis using numpy, pandas,
-scipy and Biopython. Stage 06 needs it only when the config lists `structure.back_mutations` (PduJ's
-5D6V is the K25A crystal); PduA has none and prepares its structure without a licence. The `rosetta:`
-block in each config is read by stage 06 for those back-mutations and is otherwise reserved for the
-ddG stages described under *What is not here yet*. The licence is yours to obtain.
+**Stage 07 needs a Rosetta *source release*, not only PyRosetta.** `molfile_to_params.py` does not
+ship with PyRosetta, so stage 07 needs `$ROSETTA` pointing at your own Rosetta release and refuses to
+start without it — before any network request, with no degraded mode. It is the one stage that could
+not be exercised on the development machine: the only local copy of that script was a rewrite that
+rejects the real one's arguments, and bmcpore deliberately targets the real script rather than
+accommodating a substitute.
+
+Which stage needs what:
+
+| Stages | Needs |
+|---|---|
+| `01`–`05` | Nothing beyond the Python dependencies: pure sequence analysis with numpy, pandas, scipy and Biopython. Network for `01` |
+| `06` | PyRosetta **only** when the config lists `structure.back_mutations` (PduJ's 5D6V is the K25A crystal). PduA has none and prepares its structure with no licence. Network, to fetch the assembly |
+| `07` | Your own Rosetta source release with `$ROSETTA` set, plus the network for PubChem |
+| `08`, `09` | PyRosetta |
+
+Every module in `src/` imports with no licence present — PyRosetta is imported lazily, inside the
+functions that need it — so the default test run is green and offline on a machine that has never
+heard of Rosetta. The licence-dependent tests are marked `rosetta` and deselected by default.
+
+### What else is deliberately absent, and how to get each
+
+Nothing here is missing by oversight. `.gitignore` enforces each of these, and
+`tests/test_ligands.py` and `tests/test_structure.py` assert that no such file is tracked.
+
+| Absent | Why | How to get it |
+|---|---|---|
+| **Structures** (`*.pdb`, `*.pdb1`, `*.cif`) | Not source; fetchable | `bmcpore run --config configs/pdua.yaml 06_prepare_structure` fetches the RCSB biological assembly (3NGK for PduA, 5D6V for PduJ) into `out/<regime>/rcsb/` and writes `prepared.pdb` |
+| **Rosetta ligand definitions** (`*.params`) and the Rosetta database and weight sets | Rosetta material, not redistributable | `bmcpore run --config configs/pdua.yaml 07_ligand_params` builds them from PubChem records with your own `molfile_to_params.py`. The database and weight sets come with your PyRosetta install; bmcpore derives their location from `pyrosetta.__file__` at runtime and never from a configured path |
+| **Model weights and checkpoints** (`*.pt`, `*.pth`, `*.ckpt`) | Model weights are never committed | None are needed by the stages in this repository. The optional MPNN predictor (stage 10, not yet written) will need your own ThermoMPNN checkout and weights |
+| **Prediction outputs**: scored ddG tables, docking tables, selectivity contrasts, figures | Derived, not source; and a manuscript is in preparation | Regenerate them by running stages 08 and 09. Everything any stage writes goes under the gitignored `out/<regime>/`, and each output carries a `.manifest.json` recording the hashes it was produced from |
+| **Bulk sequence data**, except the committed canonical alignment | See *Caveats* | Stage 01, or the committed set under `inputs/pdua/` |
 
 ## Install
 
@@ -70,10 +101,13 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The suite is offline by default. Network tests are marked and deselected (`pytest -m network`, 11
-tests, hits UniProt, RCSB and PubChem); the stage-02 round trip is marked slow and needs MUSCLE 5 on `PATH`
-(`pytest -m slow`, about four minutes). `docs/testing.md` covers the environments in detail,
-including how to run the suite when pytest and Biopython live in different conda environments.
+The suite is offline by default and needs no PyRosetta. Three markers are deselected: `rosetta`
+(`pytest -m rosetta`, 52 tests, needs your own licence and install, a little over a minute),
+`network` (`pytest -m network`, 11 tests, hits UniProt, RCSB and PubChem) and `slow` (`pytest -m
+slow`, the stage-02 round trip, needs MUSCLE 5 on `PATH`, about four minutes). Nothing is stubbed in
+place of a missing dependency: without PyRosetta the `rosetta` tests do not run at all, rather than
+running against a fake. `docs/testing.md` covers the environments in detail, including how to run
+the suite when pytest and Biopython live in different conda environments.
 
 External aligners are optional for the test suite and required only to regenerate an alignment:
 MUSCLE 5 (preferred) or Clustal Omega.
@@ -154,7 +188,7 @@ conservation row, and makes the CLI prefix the affected stage line with `DEGRADE
 
 ## Pipeline architecture
 
-Six stages, run individually or in order:
+Nine stages, run individually or in order:
 
 ```bash
 bmcpore stages                                        # list them in execution order
@@ -165,10 +199,18 @@ bmcpore run --config configs/pdua.yaml all --dry-run  # what would run; writes n
 bmcpore run --config configs/pdua.yaml 01_fetch_homologs --from-file inputs/pdua/homologs.fasta
 bmcpore run --config configs/pdua.yaml 02_align
 bmcpore run --config configs/pdua.yaml 03_conservation
+
+# Stages 08 and 09 work on one position set at a time. --scope selected (the default) is the five
+# pore residues, the positions the claim is about; --scope all is every resolvable position, the
+# wider table a predictor would train on. Stage 08 names its table after the scope and stage 09
+# reads the table of the scope it is given, so one flag sets both.
+bmcpore run --config configs/pdua.yaml 08_ddg_scan --scope all
 ```
 
 Running a later stage first gives you a usable error: stage 03 on a fresh clone exits non-zero
-with `out/pdua/aligned.fasta is missing; run 02_align first`.
+with `out/pdua/aligned.fasta is missing; run 02_align first`, and stage 09 at a scope stage 08 has
+not scanned names the table it wanted (`ddg_scan_all.csv is missing; run 08_ddg_scan first`) rather
+than docking an empty plan.
 
 | Stage | Does | Key output |
 |---|---|---|
@@ -179,6 +221,8 @@ with `out/pdua/aligned.fasta is missing; run 02_align first`.
 | `05_coevolution` | Mutual information with average-product correction (MI-APC) | `mi_apc.csv`, `top_coevolving_pairs.csv` |
 | `06_prepare_structure` | Fetches the RCSB biological assembly (network), cleans it to six protein chains, verifies them against the config, then applies `back_mutations` | `prepared.pdb`, `prepared_meta.json` |
 | `07_ligand_params` | Fetches each ligand's PubChem 3D record (network) and runs your own Rosetta `molfile_to_params.py` on it; needs a Rosetta source release with `ROSETTA` set, not only PyRosetta | `ligands/params_index.json` (CID and hashes), `ligands/<NAME>.params` (gitignored) |
+| `08_ddg_scan` | Saturation ddG at the `--scope` position set: all 19 substitutions per position against a wild-type baseline, every chain mutated together, clash-dominated rows kept rather than dropped, resumable through a protocol-stamped checkpoint | `ddg_scan_<scope>.csv`, plus a cached relaxed pose per scored variant under `poses/` (gitignored) |
+| `09_dock_ligands` | Docks all three metabolites into each cached variant pose in up to three modes (`pore`, `funnel`, `unconstrained`), tiered by compute budget with promotion off a cheap screen, and emits the within-site selectivity contrasts and the per-variant pore aperture | `docking.csv`, `docking_selectivity.csv`, `docking_geometry.csv` |
 
 Two properties hold for every stage:
 
@@ -196,6 +240,47 @@ commit marker, so a crash never leaves a manifest vouching for different bytes.
 launches no subprocess, not even to probe an aligner version. Because tools are not probed,
 currency is judged against the versions recorded in the existing manifest, and `meta["tool_check"]`
 says so.
+
+### What the structure stages produce on a real hexamer
+
+Everything below is a **spot check** run by the author on the real structures, at a sampling depth
+far below the configured one, to show that the path runs end to end. **None of it is a production
+result**, and the numbers would move at full depth. No scored table is committed, so these are the
+only figures in this repository that came off a real docking run.
+
+Stage 06 on 3NGK yields the expected hexamer: 6 chains `A`–`F`, 89 residues each, 534 in total, with
+96 waters and 48 alternate-conformer atoms dropped. Loading the prepared assembly with a ligand
+gives 535 residues, the ligand as chain `X` number 1. The prepared assembly's own pore aperture over
+the 37–41 lining of all six chains is **9.0143 Å**, measured both directly and from a cached pose
+— the ring's six chains survive stage 08's pose round trip intact.
+
+Wild-type 3NGK with 1,2-propanediol, 2 trajectories at 50 Monte Carlo cycles, all three modes:
+
+| Mode | Interface ΔG | Contacts | r from the pore axis | On the concave face |
+|---|---|---|---|---|
+| `pore` | −4.2939 REU | 6 | 1.17 Å | no |
+| `funnel` | none found | 2 | 6.26 Å | yes |
+| `unconstrained` | none found | 0 | 17.46 Å | no |
+
+Pore mode binds. The funnel row is the state worth naming: contacts without an interface, which is
+why `docking.csv` reports both. The unconstrained row is the ligand 17 Å out touching nothing, which
+is what *no hypothesis imposed* looks like.
+
+Variant apertures, from `n_trials=2` spot checks and emphatically **not** production ddG:
+
+| Variant | Aperture |
+|---|---|
+| S40S (baseline) | 9.045 Å |
+| S40A | 9.077 Å |
+| **S40W** | **7.850 Å** |
+| K37A | 9.078 Å |
+| K37W | 9.115 Å |
+
+A bulky residue at 40 constricts the pore by about 1.2 Å; one at 37 does not. That is consistent
+with where the two side chains sit: K37's tip is 8.87 Å from the axis, up in the funnel throat,
+while 40 is at the constriction itself. Note also what the alanines do, which is nothing — both sit
+at the baseline, because removing a side chain cannot widen an opening whose minimum is set by the
+backbone. The aperture responds to bulk, not to smallness.
 
 ## Every degraded path is flagged in the data, not only in the log
 
@@ -239,8 +324,12 @@ record) or `[BRIEF]` (unverified — go and read the paper):
 S40 has direct structure-guided pore mutagenesis with flux measurements. K37 has alanine-scan
 evidence of reduced function with a permeability mechanism *proposed*, and Bobik & Stewart decline
 to call it pore-lining. `pore_positions` is now the five pore residues 37-41 (KIGSG), the ddG and docking scope; the
-recorded 2.272 ratio is for the K37/S40 pair, not for the five. Stage 05 records that pair's `pore_pair`
-from its own config key, `hypothesis_pair` (`[37, 40]` in PduA, `[36, 39]` in PduJ), not from `pore_positions`. Nothing here resolves the asymmetry; it is documented and left standing.
+recorded 2.272 ratio is for the K37/S40 pair, not for the five. Stage 05 records that pair's APC under
+the key `hypothesis_pair`, read from its own config key of the same name (`[37, 40]` in PduA,
+`[36, 39]` in PduJ) and never from `pore_positions`. The key used to be called `pore_pair`, which was
+untrue twice over — the value never came from the pore positions, and the pore is five residues while
+this is one pair chosen to test a hypothesis. Nothing here resolves the asymmetry; it is documented
+and left standing.
 
 Eleven published residue identities, the `IGSGL` motif at 38–42, the `H + KL = log2(20)` identity,
 and the PduA/PduJ identity band are asserted in `tests/test_biology.py`. These are validation
@@ -287,9 +376,10 @@ that the numbers are biologically right. If the alignment is ever regenerated, t
 
 ## What is not here yet
 
-- **Stages 07 onward do not exist.** The PyRosetta ddG stages, the saturation scan itself and the
-  ligand-aware scoring are planned and unwritten. The `rosetta:` and `ligands:` config blocks are
-  reserved for them.
+- **Stages 10 and 11 do not exist.** The MPNN ddG predictor, which would train on stage 08's `all`
+  scope, and the pairwise epistasis stage, which would take residuals over both stage 08's ddG and
+  stage 09's interface ΔG, are designed (§5 of the design document) and deferred to a second plan.
+  Stages 01–09 are written, registered and runnable.
 - **There is no Snakefile.** Stage ordering and currency are enforced by the registry and the
   manifests, not yet by a workflow engine.
 - There is no packaged figure or report generation.

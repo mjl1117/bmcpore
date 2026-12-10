@@ -1,8 +1,9 @@
 # tests/
 
-Offline by default. Thirty-one tests are deselected: eleven marked `network`, one marked `slow`, and
-nineteen marked `rosetta`, which need the user's own PyRosetta licence and install.
-`docs/testing.md` has the counts, how to run them, and how to run the suite when pytest and
+Offline by default and needing no PyRosetta. Sixty-four tests are deselected: eleven marked
+`network`, one marked `slow`, and fifty-two marked `rosetta`, which need the user's own PyRosetta
+licence and install. `docs/testing.md` has the counts — pinned there against what pytest actually
+collects, by `test_docs_testing.py` — how to run them, and how to run the suite when pytest and
 Biopython live in different conda environments.
 
 Two kinds of test live here and the difference is load-bearing. A **validation** test asserts
@@ -34,6 +35,7 @@ it look like evidence for the hypothesis it was never testing.
 | `test_verify_conservation.py` | The independent conservation re-derivation |
 | `test_docs_testing.py` | That `docs/testing.md` still describes the real suite |
 | `test_directory_docs.py` | That every directory has a README naming the files actually in it |
+| `test_repo_docs.py` | That the repository's own prose is true of its code: every registered stage has a README row and none is described as unwritten, the README states the PyRosetta licence requirement and what is deliberately absent, and no tracked document carries a path from a developer's machine |
 | `test_rosetta_protocol.py` | The scoring protocol, trial spread, and the clash classifier. Pure: needs no PyRosetta |
 | `test_geometry.py` | Pore axis, distance to the axis, pore diameter, which face is concave and what lies in the funnel, on constructed geometry with analytic answers. Pure: needs no PyRosetta |
 | `test_rosetta_session.py` | PyRosetta install discovery and one-time init, against a faked install; plus the package-wide no-hardcoded-path check |

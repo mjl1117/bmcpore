@@ -49,9 +49,11 @@ targets:
   quantile: 0.55
   max_admitted_fraction: 0.90   # stage 04 (target selection) raises when the admitted fraction EXCEEDS this
 # PyRosetta is NOT bundled with this repo and is NOT redistributable: no Rosetta
-# database file, weight set or .params file is committed here. This block is
-# reserved for the ddG stages, which are not in this repository yet, and requires your own
-# PyRosetta licence and install. No stage currently in the repository reads it.
+# database file, weight set or .params file is committed here. Running the stages that read this
+# block requires your own PyRosetta licence and install, free for non-commercial use from the
+# Rosetta Commons (see the top-level README).
+# Read by 06_prepare_structure (back-mutations only), 08_ddg_scan and 09_dock_ligands, all through
+# ScoreProtocol.from_config. The `ligands` block below is read by 07_ligand_params and 09_dock_ligands.
 rosetta:
   score_function: ref2015   # the score function every ddG and docking score is computed with
   repack_radius: 10.0       # Angstroms around a mutated residue that are repacked

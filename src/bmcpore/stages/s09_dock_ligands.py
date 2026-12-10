@@ -174,8 +174,9 @@ the same rule as stage 08's ``n_trials``.
 Resumability
 ------------
 Every docked row is appended to ``docking.checkpoint.csv`` the moment it is produced
-(:class:`bmcpore.io.RowCheckpoint`, keyed by ``(residue_num, mut_aa, ligand, tier)``), so a killed
-campaign resumes at the next undocked row. The wild-type baseline is checkpointed too, under tier
+(:class:`bmcpore.io.RowCheckpoint`, keyed by all five of
+``(residue_num, mut_aa, ligand, site, tier)`` -- see ``_KEY``), so a killed campaign resumes at the
+next undocked row. The wild-type baseline is checkpointed too, under tier
 ``wildtype`` at ``residue_num`` 0 — it belongs to the assembly, not to a position — and is filtered
 out of the table. The site is in that key: without it a two-site campaign's wild-type
 baselines share one key and a resume serves one site's baseline as the other's reference energy,
@@ -844,11 +845,14 @@ def geometry_rows(rows: list[dict]) -> list[dict]:
 
 # ── the stage ─────────────────────────────────────────────────────────────────────────────────────
 
-def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
+def run(cfg: RegimeConfig, io: StageIO, scope: str | None = None, *,
         dock: Callable = dock_variant, load_pose: Callable = _load_pose,
         measure_geometry: Callable = _measure_geometry,
         allow_promotion_on_degenerate_spread: bool = False) -> StageResult:
     """Dock the tiered plan; no-op when current. See ``bmcpore.stages`` for ``io``.
+
+    ``scope`` defaults to ``io.scope`` (the CLI's ``--scope``), which has to be the scope stage 08
+    scanned: the table this stage reads is named after it. Passing it explicitly still wins.
 
     ``dock``, ``load_pose`` and ``measure_geometry`` are the PyRosetta seams: production passes
     nothing and gets the real ones, and the stage logic is tested through fakes. ``dock`` is called
@@ -858,6 +862,7 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str = "selected", *,
     0.0, i.e. against sampling that did not explore. It is off by default and the name is the whole
     of its documentation: nothing else changes with it.
     """
+    scope = io.scope if scope is None else scope
     out = io.out_dir / OUTPUT
     sel_out, geom_out = io.out_dir / SELECTIVITY_OUTPUT, io.out_dir / GEOMETRY_OUTPUT
 

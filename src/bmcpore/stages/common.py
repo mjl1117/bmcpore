@@ -23,12 +23,19 @@ class StageIO:
                  committed homolog FASTA instead of the live UniProt query.
                  ``None`` (the default) means the live query; a committed file
                  is never preferred silently. Other stages ignore it.
+    ``scope``    which position set the scoped stages work on (CLI ``--scope``), one of
+                 :data:`bmcpore.stages.s08_ddg_scan.SCOPES`. Stage 08 (ddG scan) names its table
+                 after it and stage 09 (docking) reads the table of the scope it is given, so the
+                 two must agree; stages 01-07 ignore it. ``run()`` on those two still takes a
+                 ``scope`` argument, which wins when it is passed -- this is the value used when it
+                 is not, and it is what the registry entry runs under.
     """
 
     out_dir: Path
     force: bool = False
     dry_run: bool = False
     from_file: Path | None = None
+    scope: str = "selected"
 
     @classmethod
     def for_regime(
@@ -38,9 +45,11 @@ class StageIO:
         force: bool = False,
         dry_run: bool = False,
         from_file: Path | None = None,
+        scope: str = "selected",
     ) -> "StageIO":
         """Build the default ``StageIO`` with ``out_dir = root / cfg.regime``."""
-        return cls(out_dir=Path(root) / cfg.regime, force=force, dry_run=dry_run, from_file=from_file)
+        return cls(out_dir=Path(root) / cfg.regime, force=force, dry_run=dry_run, from_file=from_file,
+                   scope=scope)
 
 
 def manifest_path_for(output: Path) -> Path:

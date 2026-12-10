@@ -4,6 +4,7 @@ Every flag-propagation test runs with the flag at its NON-default value: the def
 CLI that ignores the flag returns for free, so a default-valued test cannot fail.
 """
 import importlib
+import re
 import shutil
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from bmcpore.cli import main
 from bmcpore.config import StageResult
 from bmcpore.fasta import read_fasta, write_fasta
 from bmcpore.stages import STAGES
+from bmcpore.stages import s08_ddg_scan as s08
 
 from .conftest import CONFIGS, ROOT
 
@@ -179,6 +181,45 @@ def test_flags_default_to_off_and_the_default_out_root_is_out(recorder):
     assert io.out_dir == Path("out") / "pdua"
 
 
+# ── --scope ───────────────────────────────────────────────────────────────────
+
+def test_scope_reaches_every_stage_through_io_at_its_non_default_value(recorder, tmp_path):
+    """`selected` is the default, so the flag is exercised at `all`: a CLI that parsed --scope and
+    dropped it would still hand every stage `selected` and pass a default-valued assertion."""
+    assert main(["run", "all", "--config", CFG, "--out", str(tmp_path), "--scope", "all"]) == 0
+    assert recorder, "no stage ran"
+    assert {io.scope for _, io in recorder} == {"all"}
+
+
+def test_an_unknown_scope_is_rejected_with_exit_2_and_names_the_valid_ones(capsys):
+    rc, out, err = _run(["run", "08_ddg_scan", "--config", CFG, "--scope", "everything"], capsys)
+    assert rc == 2 and out == ""
+    assert "everything" in err and all(s in err for s in s08.SCOPES)
+
+
+def test_the_scope_the_cli_offers_is_the_scope_set_stage_08_has(capsys):
+    """One source of truth, as `bmcpore stages` is for the stage names: the CLI cannot offer a
+    scope stage 08 would refuse, nor hide one it accepts."""
+    rc, _, err = _run(["run", "08_ddg_scan", "--config", CFG, "--scope", "everything"], capsys)
+    assert rc == 2
+    offered = set(re.findall(r"[\w]+", err.split("valid scopes:", 1)[1]))
+    assert offered == set(s08.SCOPES)
+
+
+@pytest.mark.parametrize("argv_scope, table", [([], "ddg_scan_selected.csv"),
+                                               (["--scope", "all"], "ddg_scan_all.csv")])
+def test_the_scope_decides_which_stage_08_table_stage_09_asks_for(argv_scope, table, tmp_path, capsys):
+    """Through the real stage 09, not a recorder: a dry run on an empty tree reports the upstream
+    table it would need, and that name is scope-templated. Both arms are asserted, so a stage that
+    ignored --scope and always named one table would fail the other."""
+    rc, out, _ = _run(["run", "09_dock_ligands", "--config", CFG, "--out", str(tmp_path),
+                       "--dry-run", *argv_scope], capsys)
+    assert rc == 0, out
+    assert table in out
+    other = {"ddg_scan_selected.csv", "ddg_scan_all.csv"} - {table}
+    assert not (other & set(out.split()))
+
+
 def test_a_failing_stage_stops_the_run_with_exit_1_and_says_which(recorder, monkeypatch, tmp_path, capsys):
     def boom(cfg, io):
         raise FileNotFoundError("no such input")
@@ -238,7 +279,8 @@ def test_a_missing_from_file_is_exit_1_with_the_path(tmp_path, capsys):
 
 @needs_aligner
 def test_run_all_until_04_completes_from_clean_and_rerun_is_a_noop(small_set, tmp_path, capsys):
-    """The five implemented stages run end to end, on 40 sequences so it finishes in seconds."""
+    """Stages 01-04 run end to end, on 40 sequences so it finishes in seconds. Stopping at 04 is
+    deliberate: 05 onward is covered by its own suite, and 06 reaches the network."""
     argv = ["run", "all", "--config", CFG, "--out", str(tmp_path / "o"), "--until", "04_select_targets",
             "--from-file", str(small_set)]
     rc, first, err = _run(argv, capsys)

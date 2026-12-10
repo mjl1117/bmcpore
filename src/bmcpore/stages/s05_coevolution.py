@@ -18,8 +18,9 @@ Outputs (all in the stage directory):
     columns overlap little because of gap patterns. Pairs with no measurement (NaN) are not ranked.
 ``coevolution_meta.json``
     The measured counts (which are cross-checked against the CSVs before a no-op is trusted), the
-    provenance, ``pore_pair`` (the APC of the configured ``hypothesis_pair``) and the recorded reason the
-    contact-distance output is not produced.
+    provenance, ``hypothesis_pair`` (the APC of the configured ``hypothesis_pair``: one pair, chosen
+    to test a hypothesis -- **not** the five pore residues, which this stage records nothing for) and
+    the recorded reason the contact-distance output is not produced.
 
 Finite-sample bias: MI here is the plug-in estimate with no correction (see
 :mod:`bmcpore.coevolution`); it is inflated for thin pairs, which is what ``low_n`` marks.
@@ -185,8 +186,13 @@ def _stale_reason(out_dir: Path, inputs: list[Path], params: dict) -> tuple[str 
     return None, side
 
 
-def _pore_pair(cfg: RegimeConfig, apc: np.ndarray, mi: np.ndarray, resnums: list[int]) -> dict:
-    """The configured ``hypothesis_pair``; ``apc``/``mi_raw`` are None when a position is not in the alignment."""
+def _hypothesis_pair(cfg: RegimeConfig, apc: np.ndarray, mi: np.ndarray, resnums: list[int]) -> dict:
+    """The configured ``hypothesis_pair``; ``apc``/``mi_raw`` are None when a position is not in the alignment.
+
+    It is reported under that same name. The key was once ``pore_pair``, which was untrue twice
+    over: the value never came from ``pore_positions``, and the pore is five residues while this is
+    one pair.
+    """
     i, j = sorted(cfg.hypothesis_pair)
     out = {"i": i, "j": j, "apc": None, "mi_raw": None}
     if i in resnums and j in resnums and i != j:
@@ -275,7 +281,7 @@ def run(cfg: RegimeConfig, io: StageIO) -> StageResult:
         "n_top_pairs": len(table), "n_top_low_n": int(table["low_n"].sum()),
         "n_top_fallback": int(table["fallback_used"].sum()),
         "min_top_n_shared": int(table["n_shared"].min()) if len(table) else None,
-        "pore_pair": _pore_pair(cfg, apc, mi, resnums),
+        "hypothesis_pair": _hypothesis_pair(cfg, apc, mi, resnums),
         "contact_output": None, "contact_skipped_reason": _contact_reason(),
     }
     _warn_degraded(meta["fallback_used"], k, sidecar["n_low_n_pairs"], comb(n_res, 2), n_res)
