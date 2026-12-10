@@ -15,6 +15,7 @@ A one-residue chain stands in for the parameterised metabolite. It is a substrat
 not a model of the hexamer: no energy or distance measured from it means anything biologically, and
 nothing here asserts that any of them do.
 """
+import dataclasses
 import math
 
 import numpy as np
@@ -51,8 +52,18 @@ CFG = DockingCfg(
     tiers={},
     promote=True,
     mode="pore",
-    funnel_radius=18.0,
+    # PduA's shipped values (configs/pdua.yaml): a 16 A funnel, and a restraint ball of radius 11.5
+    # centred 12.0 A up the concave face, which contains the throat and clears the mid-plane.
+    funnel_radius=16.0,
+    funnel_restraint_radius=11.5,
+    funnel_restraint_offset=12.0,
 )
+
+# Where the pore lysine's NZ sits on 3NGK, as the author measured it: 8.9 A from the axis and 5.0 A
+# along it, above the constriction and inside the funnel mouth. Used below as a CONSTRUCTED POINT -
+# no structure is read for it - because a funnel restraint that excluded the throat would be
+# searching the funnel everywhere except where its chemistry is.
+THROAT_RADIUS, THROAT_HEIGHT = 8.9, 5.0
 
 Z = np.array([0.0, 0.0, 1.0])
 
@@ -192,45 +203,60 @@ def test_adding_trajectories_that_agree_lowers_the_measure():
 
 def test_the_funnel_ball_lies_wholly_inside_the_funnel():
     # ORACLE: in_funnel, which is pinned independently in test_geometry.py against written-out points.
-    # Every interior point of the ball funnel_ball picks must be inside the funnel.
+    # Every point of the ball funnel_ball picks, its surface included, must be inside the funnel: the
+    # shipped radius and offset clear the mid-plane by 0.5 A rather than touching it, so unlike the
+    # ball this code first used there is no tangent point to except.
     centroid = np.array([1.0, -2.0, 3.0])
-    limit = 18.0
-    centre, radius = funnel_ball(centroid, Z, limit)
-    assert radius == pytest.approx(9.0)
-    assert np.allclose(centre, centroid + np.array([0.0, 0.0, 9.0]))
+    limit = CFG.funnel_radius
+    centre, radius = funnel_ball(centroid, Z, CFG.funnel_restraint_radius, CFG.funnel_restraint_offset)
+    assert radius == pytest.approx(11.5)
+    assert np.allclose(centre, centroid + np.array([0.0, 0.0, 12.0]))
     rng = np.random.default_rng(0)
     for _ in range(300):
         direction = rng.normal(size=3)
         direction /= np.linalg.norm(direction)
-        point = centre + direction * radius * rng.uniform(0.0, 1.0 - 1e-9)
-        assert in_funnel(point, centroid, Z, Z, limit)
-    # Its surface touches the mid-plane at exactly one point, which is on the boundary and not in it.
-    assert not in_funnel(centre - Z * radius, centroid, Z, Z, limit)
+        assert in_funnel(centre + direction * radius, centroid, Z, Z, limit)
+    assert in_funnel(centre - Z * radius, centroid, Z, Z, limit)   # the lowest point of all
 
 
-def test_the_rejected_rim_anchored_ball_would_permit_the_two_placements_the_funnel_excludes():
-    # Keeps the choice of ball from being arbitrary: a ball centred at the rim height with the full
-    # radius is tangent to the mid-plane and to the rim, so its lowest point and its equator - a
-    # ligand on neither face, and a ligand at the rim - would both cost the restraint nothing.
-    centroid, limit = np.zeros(3), 18.0
-    bottom_pole = centroid + Z * 0.0
-    equator = centroid + Z * limit + np.array([limit, 0.0, 0.0])
-    assert not in_funnel(bottom_pole, centroid, Z, Z, limit)
-    assert not in_funnel(equator, centroid, Z, Z, limit)
-    # The ball actually used contains neither of them.
-    centre, radius = funnel_ball(centroid, Z, limit)
-    assert np.linalg.norm(bottom_pole - centre) >= radius
-    assert np.linalg.norm(equator - centre) > radius
+def test_the_restraint_ball_contains_the_funnel_throat():
+    """The requirement the shipped radius and offset exist to meet, on a constructed point.
+
+    ORACLE: the throat point, written out, at (r = 8.9, t = +5.0). A ball that excludes it restrains
+    the ligand to the funnel everywhere except the one place the funnel's chemistry is - and the
+    half-the-funnel-radius ball this code first used DOES exclude it, which is why the rejected
+    numbers are asserted here too rather than described in a comment.
+    """
+    centroid = np.array([4.0, -1.0, 2.0])
+    throat = centroid + np.array([THROAT_RADIUS, 0.0, THROAT_HEIGHT])
+    centre, radius = funnel_ball(centroid, Z, CFG.funnel_restraint_radius, CFG.funnel_restraint_offset)
+    assert np.linalg.norm(throat - centre) <= radius
+    half = CFG.funnel_radius / 2.0          # the rejected ball: half the funnel radius, half up the face
+    rejected, _ = funnel_ball(centroid, Z, half, half + 1e-9)
+    # 9.39 from the rounded throat point above; 9.36 from the unrounded measurement (8.87, +5.02).
+    assert np.linalg.norm(throat - rejected) == pytest.approx(9.39, abs=0.01)
+    assert np.linalg.norm(throat - rejected) > half
+
+
+def test_the_restraint_ball_clears_the_mid_plane_and_stays_inside_the_funnel():
+    # The two ends load_config checks, asserted at the API that builds the ball: a ball reaching
+    # through the mid-plane would be free of charge in the constriction, which is the pore mode's
+    # question and not the funnel's.
+    centre, radius = funnel_ball(np.zeros(3), Z, CFG.funnel_restraint_radius, CFG.funnel_restraint_offset)
+    assert float(centre @ Z) - radius > 0            # the lowest point is above the mid-plane
+    assert radius <= CFG.funnel_radius               # the widest point is inside the funnel
+    with pytest.raises(ValueError, match="through it into the constriction"):
+        funnel_ball(np.zeros(3), Z, 11.5, 11.5)
 
 
 def test_the_funnel_ball_follows_the_face_and_refuses_a_face_or_radius_it_cannot_use():
-    centre, _ = funnel_ball(np.zeros(3), -Z, 18.0)
-    assert np.allclose(centre, [0.0, 0.0, -9.0])
+    centre, _ = funnel_ball(np.zeros(3), -Z, 11.5, 12.0)
+    assert np.allclose(centre, [0.0, 0.0, -12.0])
     for bad in (0.0, -4.0):
-        with pytest.raises(ValueError, match="max_radius"):
-            funnel_ball(np.zeros(3), Z, bad)
+        with pytest.raises(ValueError, match="radius must be positive"):
+            funnel_ball(np.zeros(3), Z, bad, 12.0)
     with pytest.raises(ValueError, match="zero length"):
-        funnel_ball(np.zeros(3), np.zeros(3), 18.0)
+        funnel_ball(np.zeros(3), np.zeros(3), 11.5, 12.0)
 
 
 def test_the_trajectory_seeds_come_from_the_protocol_seed_and_nothing_else():
@@ -274,6 +300,14 @@ SEQ = PDUA[:45]
 # The cone: each helix tilted this far off the axis, its C-terminal end this far from the axis and
 # this far below the mid-plane. Chosen so the six ends do not interpenetrate and the shape has a
 # concave face; no number here is a measurement of anything.
+# The cone's own funnel radius, measured off the fixture it describes and NOT PduA's 16.0: the six
+# helices converge to 6.7 A from the axis and splay out to 57.5 A, so 40.0 puts the near-axis band
+# (<= 10 A) on the converged throat and the rim band (30-40 A) well inside the splay. `CFG` keeps the
+# shipped PduA values, which is what the pure tests above are about; a made-up structure gets its own
+# geometry rather than having PduA's numbers asserted against it.
+FIXTURE_FUNNEL_RADIUS = 40.0
+FIXTURE_CFG = dataclasses.replace(CFG, funnel_radius=FIXTURE_FUNNEL_RADIUS)
+
 TILT_DEGREES = 45.0
 END_RADIUS = 9.0
 END_HEIGHT = -8.0
@@ -436,12 +470,13 @@ def lig(assembly):
 
 @pytest.fixture
 def sf():
-    """A sampling score function: ref2015 with the constraint terms counted, as docking samples with."""
-    import pyrosetta
+    """The production sampling score function, so these tests cannot pass on a privately built one.
 
-    sfxn = pyrosetta.create_score_function(PROTOCOL.score_function)
-    docking._enable_constraint_terms(sfxn)
-    return sfxn
+    Deliberately `sampling_score_function(PROTOCOL)` and not ref2015-plus-a-local-tweak: a fixture
+    that enabled the constraint terms itself would keep passing after the production code stopped
+    enabling them, which is precisely the inert-restraint failure these tests exist to catch.
+    """
+    return docking.sampling_score_function(PROTOCOL)
 
 
 @pytest.mark.rosetta
@@ -456,7 +491,7 @@ def test_the_fixture_is_the_cone_the_tests_assume(pose, lig):
     for number, aa in zip(CFG.pore_constraint_residues, "KIGSG"):
         assert {pose.residue(r).name1() for r in find_equivalent_residues(pose, number, CHAINS)} == {aa}
 
-    centroid, axis, face = docking.pose_pore_frame(pose, CFG, lig)
+    centroid, axis, face = docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
     # ORACLE: the cone was built from exact rotations about z and opens along +z, so these are known
     # by construction and are not recomputed here.
     assert np.allclose(axis, Z, atol=1e-9)
@@ -510,6 +545,75 @@ def test_the_restraint_weight_scales_the_restraint_and_not_the_rest_of_the_score
 
 
 @pytest.mark.rosetta
+def test_the_sampling_score_function_counts_the_restraint_terms(monkeypatch, pose, lig):
+    """Attaching a restraint and having it act are two facts; this is the second one.
+
+    ref2015 weights both constraint terms at ZERO, so without the enabling step every restraint in
+    this module is inert and all three modes sample identically - the pore and funnel modes become
+    the unconstrained mode with the restraints correctly attached and correctly stripped. Asked of
+    the score function the search is actually handed, not of the factory, so it holds wherever the
+    enabling is done; and the plain score function is asserted to lack the weights, which is what
+    makes the first assertion mean something.
+    """
+    import pyrosetta
+    from pyrosetta.rosetta.core.scoring import score_type_from_name
+
+    terms = [score_type_from_name(name) for name in docking.CONSTRAINT_TERMS]
+    plain = pyrosetta.create_score_function(PROTOCOL.score_function)
+    assert [plain.get_weight(t) for t in terms] == [0.0, 0.0], \
+        "ref2015 already counts the restraints, so this test would pass without the enabling step"
+
+    seen = []
+    real_sample = docking._sample
+
+    def spy_sample(trial, jump, translation, cfg, sfxn, packer):
+        seen.append([sfxn.get_weight(t) for t in terms])
+        return real_sample(trial, jump, translation, cfg, sfxn, packer)
+
+    monkeypatch.setattr(docking, "_sample", spy_sample)
+    for mode in DOCK_MODES:
+        dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode=mode)
+    assert seen == [[1.0, 1.0]] * len(DOCK_MODES)
+
+
+@pytest.mark.rosetta
+def test_an_attached_restraint_changes_where_the_sampling_ends_up(monkeypatch, pose, lig):
+    """The behavioural half of the same point: a restraint that is counted changes the search.
+
+    Same seed, same mover, same translation range, same starting pose - the only difference is
+    whether the restraints are attached, so the placements must differ. If the constraint terms are
+    not enabled the restraint contributes nothing to the Metropolis criterion, both runs are the same
+    deterministic trajectory, and the placements come out bit-identical: that is the failure this
+    catches, and it is a different failure from the restraint not being attached at all.
+    """
+    placements = {}
+    real = docking.convergence_rmsd
+
+    def capture(key):
+        def spy(given):
+            placements[key] = [np.array(coords) for _, coords in given]
+            return real(given)
+        return spy
+
+    for mode in ("pore", "funnel"):
+        monkeypatch.setattr(docking, "convergence_rmsd", capture(("restrained", mode)))
+        monkeypatch.setattr(docking, "_attach_restraints", docking.__dict__["_attach_restraints"])
+        dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2, mode=mode)
+
+        monkeypatch.setattr(docking, "convergence_rmsd", capture(("free", mode)))
+        monkeypatch.setattr(docking, "_attach_restraints", lambda *args, **kwargs: None)
+        dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2, mode=mode)
+        monkeypatch.undo()
+
+    for mode in ("pore", "funnel"):
+        restrained = placements[("restrained", mode)]
+        free = placements[("free", mode)]
+        assert len(restrained) == len(free) == 2
+        moved = [placement_rmsd(a, b) for a, b in zip(restrained, free)]
+        assert all(d > 0.5 for d in moved), (mode, moved)
+
+
+@pytest.mark.rosetta
 def test_the_pore_restraint_anchors_every_named_residue_in_every_chain(pose, lig):
     """A restraint on chain A alone would dock the ligand to one sixth of the pore."""
     add_pore_constraints(pose, lig, CFG.pore_constraint_residues, 5.0, 1.0, 10.0)
@@ -553,8 +657,9 @@ def test_scoring_the_interface_does_not_strip_the_callers_restraints(touching, l
 
 @pytest.mark.rosetta
 def test_the_funnel_restraint_holds_the_ligand_in_one_ball_on_the_concave_face(pose, lig):
-    centroid, axis, face = docking.pose_pore_frame(pose, CFG, lig)
-    add_funnel_constraints(pose, lig, centroid, axis, face, CFG.funnel_radius, 1.0, 10.0)
+    centroid, axis, face = docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
+    add_funnel_constraints(pose, lig, centroid, axis, face, FIXTURE_CFG.funnel_radius,
+                           CFG.funnel_restraint_radius, CFG.funnel_restraint_offset, 1.0, 10.0)
     constraints = list(pose.constraint_set().get_all_constraints())
     assert len(constraints) == 1
     assert {c.atom(1).rsd() for c in constraints} == {lig}
@@ -564,10 +669,10 @@ def test_the_funnel_restraint_holds_the_ligand_in_one_ball_on_the_concave_face(p
 def test_a_structure_with_no_concave_face_cannot_be_docked_into_a_funnel(pose, lig):
     """NaN is no data: a structure whose concave face cannot be measured has no funnel, and docking
     it "into the funnel" would restrain the ligand to an arbitrary side of it."""
-    centroid, axis, _ = docking.pose_pore_frame(pose, CFG, lig)
+    centroid, axis, _ = docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
     with pytest.raises(ValueError, match="no funnel"):
-        add_funnel_constraints(pose, lig, centroid, axis, np.full(3, np.nan),
-                               CFG.funnel_radius, 1.0, 10.0)
+        add_funnel_constraints(pose, lig, centroid, axis, np.full(3, np.nan), FIXTURE_CFG.funnel_radius,
+                               CFG.funnel_restraint_radius, CFG.funnel_restraint_offset, 1.0, 10.0)
 
 
 @pytest.mark.rosetta
@@ -596,7 +701,7 @@ def test_the_pose_that_is_scored_carries_no_restraints_in_any_of_the_three_modes
     for mode, restrained in [("pore", True), ("funnel", True), ("unconstrained", False)]:
         sampled.clear()
         scored.clear()
-        dock_variant(pose, lig, CFG, PROTOCOL, 2, mode=mode)
+        dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2, mode=mode)
         assert sampled == [restrained] * 2, mode
         assert scored == [False] * 2, mode
 
@@ -617,10 +722,10 @@ def test_unconstrained_mode_attaches_no_constraints_at_all(monkeypatch, pose, li
         return real_sample(trial, *args, **kwargs)
 
     monkeypatch.setattr(docking, "_sample", spy_sample)
-    dock_variant(pose, lig, CFG, PROTOCOL, 2, mode="unconstrained")
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2, mode="unconstrained")
     assert seen == [0, 0]
     seen.clear()
-    dock_variant(pose, lig, CFG, PROTOCOL, 1, mode="pore")
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode="pore")
     assert seen == [len(CFG.pore_constraint_residues) * len(CHAINS)]  # the harness can count them
 
 
@@ -636,9 +741,9 @@ def test_the_unconstrained_mode_searches_a_wider_translation_range(monkeypatch, 
         return real_sample(trial, jump, translation, *args, **kwargs)
 
     monkeypatch.setattr(docking, "_sample", spy_sample)
-    dock_variant(pose, lig, CFG, PROTOCOL, 1, mode="pore")
-    dock_variant(pose, lig, CFG, PROTOCOL, 1, mode="funnel")
-    dock_variant(pose, lig, CFG, PROTOCOL, 1, mode="unconstrained")
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode="pore")
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode="funnel")
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode="unconstrained")
     pore, funnel, blind = ranges
     assert pore == funnel == CFG.translation_range
     assert blind > CFG.translation_range
@@ -653,10 +758,13 @@ def test_funnel_mode_puts_the_ligand_on_the_concave_face_not_the_convex_one(pose
     catches a face read the wrong way round, which a self-consistent implementation (wrong face used
     both to restrain and to report) would otherwise pass.
     """
-    centroid, _, _ = docking.pose_pore_frame(pose, CFG, lig)
-    result = dock_variant(pose, lig, CFG, PROTOCOL, 8, mode="funnel")
+    centroid, _, _ = docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 8, mode="funnel")
     assert result.on_concave_face
-    assert result.distance_from_axis < CFG.funnel_radius
+    # The confinement the restraint actually imposes, not the wider radius the funnel is classified
+    # by: this fixture's funnel radius is 40 A, and asserting against that would pass on almost any
+    # placement.
+    assert result.distance_from_axis < CFG.funnel_restraint_radius
     docked = _heavy_coords(pose, lig)  # the caller's pose is untouched, so this is the start point
     assert float((docked.mean(axis=0) - centroid) @ Z) == pytest.approx(0.0, abs=1e-6)
 
@@ -665,8 +773,8 @@ def test_funnel_mode_puts_the_ligand_on_the_concave_face_not_the_convex_one(pose
 def test_the_pore_mode_and_the_funnel_mode_pull_toward_different_sites(pose, lig):
     """The two modes answer different questions, so on this cone they must not land in one place:
     the pore lines the narrow end below the mid-plane and the funnel opens above it."""
-    at_pore = dock_variant(pose, lig, CFG, PROTOCOL, 8, mode="pore")
-    in_funnel_mode = dock_variant(pose, lig, CFG, PROTOCOL, 8, mode="funnel")
+    at_pore = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 8, mode="pore")
+    in_funnel_mode = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 8, mode="funnel")
     assert at_pore.min_distance_to_pore < in_funnel_mode.min_distance_to_pore
     assert not at_pore.on_concave_face and in_funnel_mode.on_concave_face
 
@@ -680,8 +788,8 @@ def test_more_trajectories_never_find_a_worse_optimum_and_extend_the_same_sampli
     its optimum therefore cannot be worse. What is NOT asserted here is that the placement spread
     falls with trajectory count: see the comment above ``convergence_rmsd``'s marked test below.
     """
-    few = dock_variant(pose, lig, CFG, PROTOCOL, 2)
-    many = dock_variant(pose, lig, CFG, PROTOCOL, 25)
+    few = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
+    many = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 25)
     assert few.trajectories == many.trajectories[:2]
     assert many.interface_dg <= few.interface_dg
     assert len(many.trajectories) == 25
@@ -711,8 +819,8 @@ def test_the_convergence_measure_is_taken_over_the_trajectories_that_actually_ra
         return real(placements)
 
     monkeypatch.setattr(docking, "convergence_rmsd", spy)
-    few = dock_variant(pose, lig, CFG, PROTOCOL, 2)
-    many = dock_variant(pose, lig, CFG, PROTOCOL, 8)
+    few = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
+    many = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 8)
     assert sorted(captured) == [2, 8]
     assert few.ligand_rmsd == pytest.approx(real(captured[2]))
     assert many.ligand_rmsd == pytest.approx(real(captured[8]))
@@ -725,7 +833,7 @@ def test_the_convergence_measure_is_taken_over_the_trajectories_that_actually_ra
 
 @pytest.mark.rosetta
 def test_a_single_trajectory_reports_nan_rmsd_rather_than_zero(pose, lig):
-    result = dock_variant(pose, lig, CFG, PROTOCOL, 1)
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1)
     assert math.isnan(result.ligand_rmsd)
     assert result.ligand_rmsd != 0.0
     assert len(result.trajectories) == 1 and not math.isnan(result.interface_dg)
@@ -743,7 +851,7 @@ def test_every_trajectory_starts_from_the_input_pose_and_not_from_the_last_resul
         return real_sample(trial, *args, **kwargs)
 
     monkeypatch.setattr(docking, "_sample", spy_sample)
-    result = dock_variant(pose, lig, CFG, PROTOCOL, 4)
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 4)
     original = _heavy_coords(pose, lig)
     assert len(starts) == 4
     for start in starts:
@@ -756,7 +864,7 @@ def test_every_trajectory_starts_from_the_input_pose_and_not_from_the_last_resul
 def test_docking_does_not_modify_the_callers_pose(pose, lig):
     before = _heavy_coords(pose, lig)
     sequence = pose.sequence()
-    dock_variant(pose, lig, CFG, PROTOCOL, 2)
+    dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
     assert placement_rmsd(_heavy_coords(pose, lig), before) == 0.0
     assert pose.sequence() == sequence
     assert not pose.constraint_set().has_constraints()
@@ -764,8 +872,8 @@ def test_docking_does_not_modify_the_callers_pose(pose, lig):
 
 @pytest.mark.rosetta
 def test_the_same_seed_reproduces_the_same_docking(pose, lig):
-    first = dock_variant(pose, lig, CFG, PROTOCOL, 3)
-    second = dock_variant(pose, lig, CFG, PROTOCOL, 3)
+    first = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 3)
+    second = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 3)
     assert first == second
 
 
@@ -773,7 +881,7 @@ def test_the_same_seed_reproduces_the_same_docking(pose, lig):
 def test_a_mode_this_module_does_not_have_is_refused(pose, lig):
     for bad in ("Pore", "blind", ""):
         with pytest.raises(ValueError, match="mode must be one of"):
-            dock_variant(pose, lig, CFG, PROTOCOL, 1, mode=bad)
+            dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 1, mode=bad)
 
 
 @pytest.mark.rosetta
@@ -788,10 +896,90 @@ def test_a_ligand_no_jump_moves_is_refused_rather_than_docked_by_moving_the_prot
 def test_the_measured_distances_are_the_kept_poses_own(pose, lig):
     """The reported placement must describe the trajectory whose energy was reported, not the input
     pose and not some other trajectory."""
-    result = dock_variant(pose, lig, CFG, PROTOCOL, 4, mode="pore")
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 4, mode="pore")
     assert result.interface_dg == min(result.trajectories)
     assert not math.isnan(result.min_distance_to_pore)
     assert result.min_distance_to_pore >= 0.0
     assert result.contacts >= 0
-    start = docking._measure(pose, lig, CFG, docking.pose_pore_frame(pose, CFG, lig))
+    start = docking._measure(pose, lig, FIXTURE_CFG, docking.pose_pore_frame(pose, FIXTURE_CFG, lig))
     assert result.min_distance_to_pore != pytest.approx(start["min_distance_to_pore"])
+
+
+@pytest.mark.rosetta
+def test_a_run_where_every_trajectory_failed_describes_no_pose(monkeypatch, pose, lig):
+    """NaN is no data, and the two fields that cannot hold a NaN say so with None.
+
+    0 contacts and False for the face would each read as a measurement — a ligand touching nothing,
+    on the convex side — of a pose that was never found. ``interface_dg`` being NaN is the one test a
+    consumer makes, so it is asserted here beside them.
+    """
+    monkeypatch.setattr(docking, "interface_dg", lambda *args, **kwargs: float("nan"))
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
+    assert math.isnan(result.interface_dg)
+    assert result.contacts is None and result.contacts != 0
+    assert result.on_concave_face is None and result.on_concave_face is not False
+    assert math.isnan(result.min_distance_to_pore) and math.isnan(result.distance_from_axis)
+    assert math.isnan(result.ligand_rmsd)
+    assert len(result.trajectories) == 2 and all(math.isnan(t) for t in result.trajectories)
+
+
+@pytest.mark.rosetta
+def test_a_successful_run_reports_a_real_contact_count_and_a_real_face(pose, lig):
+    """The other side of the test above, so None cannot be what the fields always hold."""
+    result = dock_variant(pose, lig, FIXTURE_CFG, PROTOCOL, 2)
+    assert isinstance(result.contacts, int) and result.contacts >= 0
+    assert isinstance(result.on_concave_face, bool)
+
+
+@pytest.mark.rosetta
+def test_the_contact_count_is_over_the_rings_own_protein_residues(pose, lig):
+    """Not every residue in the pose: a water or an ion near the ligand is not a protein contact, and
+    counting it would make this number depend on how the structure was solvated."""
+    centroid, _, _ = docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
+    chains = docking._protein_chains(pose, lig)
+    assert LIGAND_CHAIN not in chains
+    counted = [i for i in range(1, pose.total_residue() + 1)
+               if i != lig and pose.residue(i).is_protein()
+               and pose.pdb_info().chain(i) in chains]
+    assert len(counted) == len(CHAINS) * len(SEQ)      # every ring residue and nothing else
+    assert lig not in counted
+
+
+@pytest.mark.rosetta
+def test_the_concave_face_is_read_from_backbone_atoms_only(pose, lig):
+    """`concave_face`'s requirement, satisfied here because it cannot be enforced from coordinates.
+
+    Asked of what the pose reader hands over: no sidechain atom may be in it. Without this the pore
+    lysine's NZ sets the near-axis surface, and the funnel's geometry would move with the residue the
+    stage is scanning — the same reason the pore restraint is anchored on CA.
+    """
+    handed = []
+    real = docking.concave_face
+
+    def spy(coords, centroid, axis, funnel_radius):
+        handed.append(np.array(coords))
+        return real(coords, centroid, axis, funnel_radius)
+
+    import unittest.mock
+
+    with unittest.mock.patch.object(docking, "concave_face", spy):
+        docking.pose_pore_frame(pose, FIXTURE_CFG, lig)
+    assert len(handed) == 1
+    surface = handed[0]
+    info = pose.pdb_info()
+    chains = docking._protein_chains(pose, lig)
+    backbone, sidechain = [], []
+    for i in range(1, pose.total_residue() + 1):
+        if not pose.residue(i).is_protein() or info.chain(i) not in chains:
+            continue
+        residue = pose.residue(i)
+        for a in range(1, residue.natoms() + 1):
+            if residue.atom_is_hydrogen(a):
+                continue
+            v = residue.xyz(a)
+            (backbone if residue.atom_is_backbone(a) else sidechain).append((v.x, v.y, v.z))
+    assert len(surface) == len(backbone)
+    held = {tuple(row) for row in surface}
+    assert held == set(backbone)
+    assert sidechain, "the fixture has no sidechain atoms, so the next assertion would be vacuous"
+    assert held.isdisjoint(set(sidechain))

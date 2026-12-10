@@ -23,12 +23,14 @@ _MAX_OFF_PLANE_FRACTION = 0.1
 # Components within this relative margin of the largest count as tied, and the first index wins.
 _TIE_MARGIN = 1e-9
 
-# The two in-plane radial bands ``concave_face`` compares, as fractions of the largest in-plane radius
-# found in the input. Fractions of the radius, deliberately not quantiles of it: atoms crowd toward
-# large radius (area grows with r), so the 10th percentile of a real shell's radii is still far out in
-# the disc, and a quantile-defined "near the axis" band would not be near the axis at all. On 3NGK's
-# ~28 A rim these put the near-axis band inside 7 A, which is the pore and its mouth, and the rim band
-# outside 21 A.
+# The two in-plane radial bands ``concave_face`` compares, as fractions of the FUNNEL radius it is
+# given (never of the widest atom present: see that function). Fractions, deliberately not quantiles:
+# atoms crowd toward large radius (area grows with r), so the 10th percentile of a shell's radii is
+# still far out in the disc and a quantile-defined "near the axis" band would not be near the axis.
+# At PduA's 16 A funnel these put the near-axis band inside 4 A, which is the pore mouth, and the rim
+# band between 12 and 16 A, which is the funnel's own outer edge. A quarter and three quarters leave
+# the middle half of the funnel out of both bands on purpose: the recession is a comparison between
+# the two ends, and widening either band toward the middle blunts it.
 _AXIS_BAND = 0.25
 _RIM_BAND = 0.75
 
@@ -164,20 +166,48 @@ def _unit_axis(axis: np.ndarray) -> np.ndarray:
     return axis / norm
 
 
-def concave_face(all_coords: np.ndarray, centroid: np.ndarray, axis: np.ndarray) -> np.ndarray:
+def concave_face(
+    backbone_coords: np.ndarray,
+    centroid: np.ndarray,
+    axis: np.ndarray,
+    funnel_radius: float,
+) -> np.ndarray:
     """The unit vector along ``axis`` that points out of the shell's CONCAVE face.
 
-    ``all_coords`` is every atom the shell is to be judged from, ``(N, 3)``; ``centroid`` and
-    ``axis`` come from :func:`pore_axis`.
+    ``centroid`` and ``axis`` come from :func:`pore_axis`. ``funnel_radius`` is how far out the
+    funnel reaches, in angstroms, from the regime's config.
 
     The criterion, measured and not assumed: the concave face is the axial direction in which the
     surface recedes further as the in-plane radius falls. For each direction along the axis the
     surface is the extreme coordinate along it, taken once in a band near the axis and once in a band
-    at the rim (``_AXIS_BAND``, ``_RIM_BAND``); the recession is how far the surface has fallen back
-    between the two, and the direction with the larger recession is the concave one. On 3NGK the
-    concave direction's surface falls from +15.2 A at the rim to -1.1 A on the axis, about 16 A,
-    against roughly 6 A on the convex side: a 2.5-fold margin, so the measure is unambiguous on real
-    input.
+    at the rim (``_AXIS_BAND``, ``_RIM_BAND``, both fractions of ``funnel_radius``); the recession is
+    how far the surface has fallen back between the two, and the direction with the larger recession
+    is the concave one.
+
+    Magnitudes, and which is which. On the 3NGK-proportioned bowl this module is tested against (16 A
+    deep, 16 A rim, 5.8 A thick on the axis and 28 A at the rim) the shipped bands give a concave
+    recession of **15.15 A against 3.34 A** on the convex side, a 4.5-fold margin. Those are this
+    code's own output, on constructed coordinates. The real-structure figures quoted elsewhere in this
+    project (a 16 A funnel on 3NGK whose concave surface peaks at t = +15.2 in the 15-18 A band, and
+    a 20 A funnel on 5D6V peaking at +12.7) are the author's measurements on structures that are not
+    committed here; no number in this docstring is this function's output on a real structure, and
+    none should be quoted as if it were.
+
+    **The bands are measured against ``funnel_radius``, not against the widest atom present, and
+    atoms beyond ``funnel_radius`` are excluded altogether.** A hexamer's widest point is its lateral
+    tiling corner, about twice the funnel rim (37.0 A against roughly 16 A on 3NGK, as the author
+    measured), so a rim band placed at a fraction of the widest atom would measure the tiling edge
+    and not the funnel at all. The funnel radius is the only thing that makes this a measurement of
+    the funnel.
+
+    **Pass BACKBONE atoms only.** The near-axis surface of a real shell is set by whatever reaches
+    furthest in, and with sidechains included that is the pore lysine's NZ: on 3NGK, LYS37's NZ (the
+    scanned residue) sets it, and on 5D6V the all-atom and backbone-only surfaces differ by 4.3 A
+    (+9.78 against +5.46). A funnel geometry that moved with the residue being scanned would confound
+    the comparison the ddG and docking stages exist to make, because the restraint region would be a
+    different region for each variant. Note what this is and is not: on 3NGK it does not change the
+    answer (K37G shifts the recession by about 5 A and the face comes back the same), so this
+    prevents a confound rather than fixing a wrong result.
 
     **This reads the structure only.** It never reads the sign ``pore_axis`` returned, which is an
     arbitrary convention with no physical meaning (see :func:`pore_axis`), so flipping that sign
@@ -185,11 +215,15 @@ def concave_face(all_coords: np.ndarray, centroid: np.ndarray, axis: np.ndarray)
     is where the direction is established.
 
     Returns a vector of NaNs ("no data"), never a guessed direction, when the question has no answer
-    from these coordinates: no atoms, a non-finite coordinate, every atom on the axis, either band
-    empty (nothing near the axis to compare the rim with), or the two recessions exactly tied, which
-    is what a flat slab with no funnel on either face gives.
+    from these coordinates: no atoms, a non-finite coordinate, nothing within ``funnel_radius``,
+    either band empty (nothing near the axis to compare the rim with), or the two recessions exactly
+    tied, which is what a flat slab with no funnel on either face gives.
     """
-    coords = np.asarray(all_coords, dtype=float).reshape(-1, 3)
+    if not funnel_radius > 0:
+        raise ValueError(
+            f"funnel_radius must be positive to place the bands; got {funnel_radius}"
+        )
+    coords = np.asarray(backbone_coords, dtype=float).reshape(-1, 3)
     unit = _unit_axis(axis)
     centroid = np.asarray(centroid, dtype=float)
     no_data = np.full(3, float("nan"))
@@ -200,11 +234,11 @@ def concave_face(all_coords: np.ndarray, centroid: np.ndarray, axis: np.ndarray)
     offset = coords - centroid
     along = offset @ unit
     radius = np.linalg.norm(offset - np.outer(along, unit), axis=1)
-    widest = radius.max()
-    if widest == 0:
-        return no_data  # every atom on the axis: there is no in-plane radius that could fall
-    near_axis = radius <= _AXIS_BAND * widest
-    at_rim = radius >= _RIM_BAND * widest
+    # Everything beyond the funnel is another part of the shell and has no say in which face the
+    # funnel is on; the rim band is the outer edge OF THE FUNNEL, so it is bounded both ways.
+    inside = radius <= funnel_radius
+    near_axis = inside & (radius <= _AXIS_BAND * funnel_radius)
+    at_rim = inside & (radius >= _RIM_BAND * funnel_radius)
     if not near_axis.any() or not at_rim.any():
         return no_data
 

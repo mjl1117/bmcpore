@@ -129,11 +129,27 @@ class DockingCfg:
     # config written before the funnel and unconstrained modes existed still loads, and loads as what
     # it meant: the pore-restrained run.
     mode: str = "pore"
-    # Angstroms from the axis, bounding the funnel mode's restraint and reported as the funnel it
-    # searched. A compute and scope decision informed by a measurement, NOT a measured constant: the
-    # funnel rim on 3NGK is about 18 A out, and this says the funnel search is given that much of the
-    # concave face and no more. Widen it to search more of the face, at proportionally more sampling.
+    # How far out the funnel reaches on THIS regime's structure, in angstroms from the axis. It is
+    # per-regime and the two regimes differ (see each config file). Two things read it and neither
+    # restrains anything with it: `concave_face` places its radial bands against it, so the face is
+    # measured over the funnel rather than over the lateral tiling edge, and a docked pose is
+    # classified by whether it lies within it. The region the funnel restraint actually holds the
+    # ligand in is the next two keys, which are deliberately separate: a reader who sets this and gets
+    # a different amount of confinement is the silent mismatch those keys exist to prevent.
+    # The default measures NOTHING and bounds nothing: no structure's funnel is 18 A. It exists only
+    # so a config written before this key still loads, and it sits between the two regimes' measured
+    # values rather than silently handing one regime the other's. Every shipped config sets its own.
     funnel_radius: float = 18.0
+    # The ball the funnel restraint holds the ligand inside, both in angstroms: its radius, and how
+    # far along the concave face its centre sits from the ring's mid-plane. Explicit values, not a
+    # fraction of `funnel_radius`: the requirement is that the ball contain the funnel THROAT (the
+    # pore lysine's NZ sits about 8.9 A out and 5.0 A up on 3NGK) while clearing the mid-plane, below
+    # which lies the constriction, and no fixed fraction satisfies that at every funnel radius.
+    # `load_config` checks both ends of it. A ball, rather than a half-space plus a radius, because
+    # Rosetta restraints measure distances to points and not to a line; see
+    # `bmcpore.rosetta.docking.funnel_ball` for the virtual-residue alternative and why it is not used.
+    funnel_restraint_radius: float = 11.5
+    funnel_restraint_offset: float = 12.0
 
 
 @dataclass(frozen=True)
@@ -295,6 +311,37 @@ def _validate_pair(cfg: RegimeConfig) -> None:
             raise ConfigError(f"{where}: position {pos} is not in the reference, residues 1-{cfg.protein.length}")
 
 
+def _validate_funnel_ball(cfg: RegimeConfig) -> None:
+    """The funnel restraint's ball must sit inside the funnel it claims to search.
+
+    Two geometric requirements, both about the thing the funnel mode exists to distinguish. The ball
+    must not reach down through the ring's mid-plane, below which is the constriction, so its centre
+    has to stand further off the mid-plane than its own radius; and it must not reach out past the
+    funnel rim, so its radius cannot exceed `funnel_radius`.
+
+    What is NOT checked here: that the ball contains the funnel throat. The throat's position is a
+    measurement of one structure (about 8.9 A out and 5.0 A up on 3NGK) and asserting a PduA number
+    against every regime's config would be the cross-regime carry-over this project has already been
+    bitten by. Each shipped config's containment of that point is pinned in `tests/test_config.py`
+    instead, so an edit that breaks it fails, while a new regime is free to measure its own throat.
+    """
+    d = cfg.docking
+    where = f"{cfg.regime}: docking.funnel_restraint_radius {d.funnel_restraint_radius}"
+    if not d.funnel_restraint_radius > 0:
+        raise ConfigError(f"{where} must be positive to restrain the ligand to anything")
+    if not d.funnel_restraint_offset > d.funnel_restraint_radius:
+        raise ConfigError(
+            f"{where} with offset {d.funnel_restraint_offset} reaches through the ring's mid-plane: "
+            "the restraint would be free of charge in the constriction, which is the pore mode's "
+            "question and not the funnel's. The offset must exceed the radius."
+        )
+    if d.funnel_restraint_radius > d.funnel_radius:
+        raise ConfigError(
+            f"{where} reaches past the funnel rim at {d.funnel_radius}: the restraint would be free "
+            "of charge outside the funnel it claims to search"
+        )
+
+
 def _validate(cfg: RegimeConfig) -> None:
     if not cfg.pore_positions:
         raise ConfigError(f"{cfg.regime}: pore_positions must name at least one position; "
@@ -311,6 +358,7 @@ def _validate(cfg: RegimeConfig) -> None:
             f"{cfg.regime}: docking.funnel_radius must be positive to bound a funnel, got "
             f"{cfg.docking.funnel_radius}"
         )
+    _validate_funnel_ball(cfg)
     for name, tier in cfg.docking.tiers.items():
         if tier.positions not in TIER_POSITION_SETS:
             raise ConfigError(

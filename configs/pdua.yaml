@@ -80,11 +80,21 @@ docking:
   # not at all. The concave face is derived from the structure, never from the sign of the pore axis,
   # which is an arbitrary convention.
   mode: pore
-  # Angstroms from the pore axis that the funnel mode searches. A compute and scope decision informed by
-  # a measurement, not a measured constant: the funnel rim on 3NGK is about 18 A out, and this gives the
-  # funnel search that much of the concave face and no more. Widening it searches more face for
-  # proportionally more sampling; it does not make the funnel wider.
-  funnel_radius: 18.0
+  # How far out this regime's funnel reaches, in Angstroms from the pore axis, measured on 3NGK: the
+  # concave surface stops rising at about 16 A (it peaks in the 15-18 A band at t = +15.2). PER REGIME
+  # and not shared with PduJ, whose own structure gives a different number. Nothing is restrained with
+  # this: `concave_face` places its radial bands against it, so the face is measured over the funnel and
+  # not over the lateral tiling corner at ~37 A, and a docked pose is classified by whether it lies
+  # inside it. The region the restraint actually confines the ligand to is the two keys below.
+  funnel_radius: 16.0
+  # The ball the funnel restraint holds the ligand in: radius, and the centre's offset from the ring's
+  # mid-plane along the concave face. Explicit, and deliberately not a fraction of funnel_radius: the
+  # ball has to contain the funnel throat - K37's NZ sits about 8.9 A out and 5.0 A up on 3NGK, which is
+  # 9.4 A from the centre of a half-radius ball, i.e. outside it - while still clearing the mid-plane,
+  # below which the constriction lies at about t = -1 to -7. load_config refuses a ball that crosses the
+  # mid-plane or reaches past the rim; a test pins that these values contain the throat point.
+  funnel_restraint_radius: 11.5
+  funnel_restraint_offset: 12.0
   tiers:
     primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
       positions: pore

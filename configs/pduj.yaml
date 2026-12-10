@@ -87,11 +87,21 @@ docking:
   # not at all. The concave face is derived from the structure, never from the sign of the pore axis,
   # which is an arbitrary convention.
   mode: pore
-  # Angstroms from the pore axis that the funnel mode searches. A compute and scope decision informed by
-  # a measurement, not a measured constant: the funnel rim on 3NGK is about 18 A out, and this gives the
-  # funnel search that much of the concave face and no more. Widening it searches more face for
-  # proportionally more sampling; it does not make the funnel wider.
-  funnel_radius: 18.0
+  # How far out this regime's funnel reaches, in Angstroms from the pore axis, measured on 5D6V: the
+  # concave surface stops rising at about 20 A (it peaks in the 18-21 A band at t = +12.7). PduJ's
+  # funnel is wider and shallower than PduA's 16 A; this key carried PduA's number for both regimes
+  # until that was caught, which is exactly the cross-regime carry-over this file keeps being bitten by.
+  # Nothing is restrained with this: `concave_face` places its radial bands against it, so the face is
+  # measured over the funnel and not over the lateral tiling corner, and a docked pose is classified by
+  # whether it lies inside it. The region the restraint confines the ligand to is the two keys below.
+  funnel_radius: 20.0
+  # The ball the funnel restraint holds the ligand in: radius, and the centre's offset from the ring's
+  # mid-plane along the concave face. The same values as PduA's, and that is a decision, not a carry-
+  # over: the throat is the conserved part of these two proteins (both KIGSG, 80.2% identical), while
+  # the rim above it is not, so the restraint region is shared and the classification radius is not.
+  # No throat coordinate has been measured on 5D6V; if one is, this is the key to change.
+  funnel_restraint_radius: 11.5
+  funnel_restraint_offset: 12.0
   tiers:
     primary:                 # the sharpest form of the claim: the pore positions, every ligand, full depth
       positions: pore

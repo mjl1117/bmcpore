@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import pytest
@@ -282,12 +283,15 @@ def test_the_shipped_restraint_and_scanned_set_currently_agree(config):
 
 
 @pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
-def test_both_shipped_configs_dock_at_the_pore_with_the_same_funnel_radius(config):
+def test_each_shipped_config_has_its_own_measured_funnel_radius(config):
     # Deliberate independent oracle: the shipped values written out. Both regimes, because pduj.yaml
     # has twice carried a stale value that pdua.yaml had corrected.
     cfg = load_config(CONFIGS / config)
     assert cfg.docking.mode == "pore"
-    assert cfg.docking.funnel_radius == 18.0
+    # Measured per structure, not shared: 3NGK's concave surface stops rising at about 16 A and
+    # 5D6V's at about 20. A single shared number was the PduA value carried over to PduJ.
+    expected = {"pdua.yaml": 16.0, "pduj.yaml": 20.0}[config]
+    assert cfg.docking.funnel_radius == expected
 
 
 def test_a_docking_mode_the_pipeline_does_not_have_is_refused(tmp_path):
@@ -315,6 +319,8 @@ def test_a_config_written_before_the_modes_existed_loads_as_the_pore_run(tmp_pat
     assert "mode" not in MINIMAL["docking"] and "funnel_radius" not in MINIMAL["docking"]
     cfg = load_config(_write(tmp_path, MINIMAL))
     assert cfg.docking.mode == "pore" and cfg.docking.funnel_radius == 18.0
+    assert cfg.docking.funnel_restraint_radius == 11.5
+    assert cfg.docking.funnel_restraint_offset == 12.0
 
 
 def test_the_old_restraint_key_is_refused_so_a_stale_pair_cannot_be_misread(tmp_path):
@@ -442,3 +448,54 @@ def test_each_regimes_pore_positions_read_KIGSG_in_its_own_reference(config, acc
     assert len(seq) == cfg.protein.length
     assert "".join(seq[p - 1] for p in cfg.pore_positions) == "KIGSG"
     assert cfg.pore_positions == list(range(cfg.pore_positions[0], cfg.pore_positions[0] + 5))
+
+
+# The pore lysine's NZ as measured on 3NGK: 8.9 A from the axis, 5.0 A along it. A CONSTRUCTED point,
+# written out here - no structure is read - because the funnel restraint that excluded the throat
+# would search the funnel everywhere except where its chemistry is.
+THROAT_RADIUS, THROAT_HEIGHT = 8.9, 5.0
+
+
+@pytest.mark.parametrize("config", sorted(SHIPPED_PORES))
+def test_every_shipped_configs_funnel_restraint_ball_contains_the_throat(config):
+    """The requirement on the two new keys, checked for each regime's own numbers.
+
+    ORACLE: the distance from the ball's centre to the written-out throat point, by Pythagoras. A
+    ball derived mechanically from the funnel radius fails this - half of PduA's 16 A funnel, centred
+    8 A up the face, leaves the throat 9.39 A away from a radius of 8 - which is why the keys are
+    configured rather than computed.
+    """
+    dock = load_config(CONFIGS / config).docking
+    reach = math.hypot(THROAT_RADIUS, dock.funnel_restraint_offset - THROAT_HEIGHT)
+    assert reach <= dock.funnel_restraint_radius, (config, reach)
+    # And the two ends the loader also checks, restated here against the shipped values rather than
+    # against a rejection: the ball clears the mid-plane and stays inside the funnel.
+    assert dock.funnel_restraint_offset - dock.funnel_restraint_radius > 0
+    assert dock.funnel_restraint_radius <= dock.funnel_radius
+
+
+def test_a_funnel_restraint_ball_that_reaches_into_the_constriction_is_refused(tmp_path):
+    # offset <= radius puts the ball's lowest point at or below the ring's mid-plane, where the
+    # constriction is (t about -1 to -7): the restraint would then be free of charge in the region
+    # the pore mode exists to ask about.
+    for radius, offset in ((11.5, 11.5), (11.5, 4.0)):
+        data = {**MINIMAL, "docking": {**MINIMAL["docking"],
+                                       "funnel_restraint_radius": radius,
+                                       "funnel_restraint_offset": offset}}
+        with pytest.raises(ConfigError, match="constriction"):
+            load_config(_write(tmp_path, data))
+
+
+def test_a_funnel_restraint_ball_wider_than_the_funnel_is_refused(tmp_path):
+    data = {**MINIMAL, "docking": {**MINIMAL["docking"], "funnel_radius": 16.0,
+                                   "funnel_restraint_radius": 16.5,
+                                   "funnel_restraint_offset": 20.0}}
+    with pytest.raises(ConfigError, match="past the funnel rim"):
+        load_config(_write(tmp_path, data))
+
+
+def test_a_funnel_restraint_ball_with_no_volume_is_refused(tmp_path):
+    for bad in (0.0, -2.0):
+        data = {**MINIMAL, "docking": {**MINIMAL["docking"], "funnel_restraint_radius": bad}}
+        with pytest.raises(ConfigError, match="funnel_restraint_radius"):
+            load_config(_write(tmp_path, data))

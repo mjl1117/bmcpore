@@ -311,7 +311,10 @@ def test_a_nonfinite_centroid_or_axis_makes_the_diameter_nan():
 # Which face is concave, and what counts as inside the funnel
 # --------------------------------------------------------------------------------------------
 
-def bowl(depth=16.0, rim_radius=18.0, axis_thickness=5.8, rim_thickness=28.0, n=40):
+RIM = 16.0   # the funnel radius every bowl below is built to, and every call passes
+
+
+def bowl(depth=16.0, rim_radius=RIM, axis_thickness=5.8, rim_thickness=28.0, n=40):
     """A bowl opening along +z, built from its two surfaces, with 3NGK's measured proportions.
 
     DELIBERATE INDEPENDENT ORACLE: the shape is built opening along +z, so which face is concave is
@@ -331,11 +334,36 @@ def bowl(depth=16.0, rim_radius=18.0, axis_thickness=5.8, rim_thickness=28.0, n=
     return np.vstack([np.column_stack([xy, top]), np.column_stack([xy, bottom])])
 
 
+def flanged(bowl_coords, rim_radius=RIM, span=2.0, n=60):
+    """``bowl_coords`` plus a flat lateral flange out to ``span`` times the rim radius.
+
+    DELIBERATE INDEPENDENT ORACLE for the regime the plain bowl cannot reach. A real hexamer's widest
+    atoms are its lateral tiling corners, about twice the funnel rim (37.0 A against roughly 16 A on
+    3NGK, per the author's measurement), so on a real structure the widest radius is nothing to do
+    with the funnel. The flange reproduces that: it is flat, it carries no funnel, and it sits where
+    bands placed at a fraction of the WIDEST radius would land. A rim band defined off the widest
+    atom measures the flange and gets no answer or the wrong one; a rim band defined off the funnel
+    radius ignores the flange entirely and still finds the bowl's own face.
+    """
+    r = np.linspace(rim_radius * 1.05, rim_radius * span, 12)
+    theta = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+    rr, tt = np.meshgrid(r, theta)
+    rr, tt = rr.ravel(), tt.ravel()
+    xy = np.column_stack([rr * np.cos(tt), rr * np.sin(tt)])
+    # The flange slopes AWAY from the bowl's own opening: outside the funnel the surface falls as the
+    # radius grows, so read on its own it recedes along -z while the funnel recedes along +z. A real
+    # tiling edge need not oppose the funnel, but it may, and a rule that reads the widest atoms is
+    # then not merely measuring the wrong thing - it gets the opposite answer.
+    top = -1.5 * (rr - rim_radius)
+    return np.vstack([bowl_coords,
+                      np.column_stack([xy, top]), np.column_stack([xy, top - 6.0])])
+
+
 def test_the_concave_face_of_a_synthetic_bowl_is_the_side_it_opens_towards():
     # ORACLE: the bowl is built opening along +z (see `bowl`), so the answer is known by construction.
-    coords = bowl(depth=16.0, rim_radius=18.0)
+    coords = bowl(depth=16.0, rim_radius=RIM)
     centroid, axis = pore_axis(hexagon_in_xy_plane(10.0), CHAINS)
-    assert np.dot(concave_face(coords, centroid, axis), [0, 0, 1]) > 0.99
+    assert np.dot(concave_face(coords, centroid, axis, RIM), [0, 0, 1]) > 0.99
 
 
 def test_the_concave_face_does_not_depend_on_the_sign_of_the_axis():
@@ -343,8 +371,8 @@ def test_the_concave_face_does_not_depend_on_the_sign_of_the_axis():
     # structure. Flipping the axis must not flip which face is concave.
     coords, centroid = bowl(), np.zeros(3)
     up = np.array([0.0, 0.0, 1.0])
-    assert np.allclose(concave_face(coords, centroid, up), concave_face(coords, centroid, -up))
-    assert np.allclose(concave_face(coords, centroid, up), up)
+    assert np.allclose(concave_face(coords, centroid, up, RIM), concave_face(coords, centroid, -up, RIM))
+    assert np.allclose(concave_face(coords, centroid, up, RIM), up)
 
 
 def test_a_bowl_opening_the_other_way_gives_the_other_face():
@@ -352,12 +380,12 @@ def test_a_bowl_opening_the_other_way_gives_the_other_face():
     # must come back as -z.
     coords = bowl()
     mirrored = coords * np.array([1.0, 1.0, -1.0])
-    assert np.allclose(concave_face(mirrored, np.zeros(3), Z), -Z)
+    assert np.allclose(concave_face(mirrored, np.zeros(3), Z, RIM), -Z)
 
 
 def test_the_concave_face_is_returned_as_a_unit_vector_along_the_given_axis():
     coords = bowl()
-    face = concave_face(coords, np.zeros(3), 7.0 * Z)
+    face = concave_face(coords, np.zeros(3), 7.0 * Z, RIM)
     assert np.linalg.norm(face) == pytest.approx(1.0)
 
 
@@ -366,7 +394,7 @@ def test_the_concave_face_of_a_tilted_translated_bowl_follows_the_structure():
     # and moving it does not change which way it opens.
     coords = tilted(bowl(), 30) + np.array([40.0, -12.0, 5.0])
     centroid, axis = pore_axis(tilted(hexagon_in_xy_plane(10.0), 30) + np.array([40.0, -12.0, 5.0]), CHAINS)
-    assert np.allclose(concave_face(coords, centroid, axis), [0.5, 0.0, math.sqrt(3) / 2], atol=1e-6)
+    assert np.allclose(concave_face(coords, centroid, axis, RIM), [0.5, 0.0, math.sqrt(3) / 2], atol=1e-6)
 
 
 def test_a_slab_with_no_funnel_on_either_face_has_no_concave_face():
@@ -379,7 +407,7 @@ def test_a_slab_with_no_funnel_on_either_face_has_no_concave_face():
     xy = np.column_stack([rr.ravel() * np.cos(tt.ravel()), rr.ravel() * np.sin(tt.ravel())])
     slab = np.vstack([np.column_stack([xy, np.full(len(xy), 4.0)]),
                       np.column_stack([xy, np.full(len(xy), -4.0)])])
-    assert np.isnan(concave_face(slab, np.zeros(3), Z)).all()
+    assert np.isnan(concave_face(slab, np.zeros(3), Z, RIM)).all()
 
 
 def test_an_annulus_with_nothing_near_the_axis_has_no_concave_face():
@@ -390,30 +418,32 @@ def test_an_annulus_with_nothing_near_the_axis_has_no_concave_face():
     rr, tt = np.meshgrid(rr, theta)
     rr, tt = rr.ravel(), tt.ravel()
     annulus = np.column_stack([rr * np.cos(tt), rr * np.sin(tt), 3.0 * np.cos(2 * tt)])
-    assert np.isnan(concave_face(annulus, np.zeros(3), Z)).all()
+    assert np.isnan(concave_face(annulus, np.zeros(3), Z, RIM)).all()
 
 
 def test_no_coordinates_or_a_nonfinite_one_gives_no_concave_face():
-    assert np.isnan(concave_face(np.empty((0, 3)), np.zeros(3), Z)).all()
+    assert np.isnan(concave_face(np.empty((0, 3)), np.zeros(3), Z, RIM)).all()
     broken = bowl()
     broken[17, 1] = np.nan
-    assert np.isnan(concave_face(broken, np.zeros(3), Z)).all()
-    assert np.isnan(concave_face(bowl(), np.array([np.nan, 0.0, 0.0]), Z)).all()
-    assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([np.inf, 0.0, 1.0]))).all()
+    assert np.isnan(concave_face(broken, np.zeros(3), Z, RIM)).all()
+    assert np.isnan(concave_face(bowl(), np.array([np.nan, 0.0, 0.0]), Z, RIM)).all()
+    assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([np.inf, 0.0, 1.0]), RIM)).all()
 
 
 def test_atoms_only_on_the_axis_have_no_concave_face():
     on_axis = np.column_stack([np.zeros(5), np.zeros(5), np.linspace(-4, 4, 5)])
-    assert np.isnan(concave_face(on_axis, np.zeros(3), Z)).all()
+    assert np.isnan(concave_face(on_axis, np.zeros(3), Z, RIM)).all()
 
 
 def test_a_zero_axis_has_no_concave_face_and_is_refused():
     with pytest.raises(ValueError, match="zero length"):
-        concave_face(bowl(), np.zeros(3), np.zeros(3))
+        concave_face(bowl(), np.zeros(3), np.zeros(3), RIM)
 
 
 def test_the_funnel_holds_points_past_the_mid_plane_and_inside_the_radius():
-    # ORACLE: written-out points. 18.0 is the shipped funnel_radius.
+    # ORACLE: written-out points. 18.0 is an arbitrary funnel radius chosen to make the arithmetic
+    # readable - no shipped config holds it, and `in_funnel` takes the radius as an argument rather
+    # than knowing one.
     assert in_funnel(np.array([0.0, 0.0, 5.0]), np.zeros(3), Z, Z, 18.0)
     assert in_funnel(np.array([17.0, 0.0, 0.5]), np.zeros(3), Z, Z, 18.0)
     assert not in_funnel(np.array([19.0, 0.0, 5.0]), np.zeros(3), Z, Z, 18.0)  # outside the rim
@@ -465,4 +495,126 @@ def test_no_numpy_warning_is_emitted_on_the_documented_nonfinite_paths():
         assert math.isnan(distance_to_axis(np.array([1.0, 0, 0]), np.array([inf, 0, 0]), Z))
         assert math.isnan(pore_diameter(np.array([[3.0, 0, 0]]), np.zeros(3), np.array([inf, 0, 0])))
         assert math.isnan(pore_diameter(np.array([[inf, 0, 0], [3.0, 0, 0]]), np.zeros(3), Z))
-        assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([nan, 0, 1]))).all()
+        assert np.isnan(concave_face(bowl(), np.zeros(3), np.array([nan, 0, 1]), RIM)).all()
+
+
+def recessions(coords, funnel_radius=RIM, centroid=None, axis=None):
+    """The two recessions the shipped bands give, for quoting magnitudes in a report.
+
+    Not an oracle and not asserted against: a restatement of the measure, kept here so the numbers a
+    report quotes are the ones the shipped constants produce rather than hand-binned by eye.
+    """
+    from bmcpore.rosetta.geometry import _AXIS_BAND, _RIM_BAND
+
+    centroid = np.zeros(3) if centroid is None else centroid
+    axis = Z if axis is None else axis
+    offset = np.asarray(coords, float) - centroid
+    along = offset @ axis
+    radius = np.linalg.norm(offset - np.outer(along, axis), axis=1)
+    inside = radius <= funnel_radius
+    near = inside & (radius <= _AXIS_BAND * funnel_radius)
+    rim = inside & (radius >= _RIM_BAND * funnel_radius)
+    return (float(along[rim].max() - along[near].max()),
+            float(along[near].min() - along[rim].min()))
+
+
+def test_a_lateral_flange_wider_than_the_funnel_does_not_decide_the_face():
+    # ORACLE: the bowl opens along +z and the flange is flat and carries no funnel (see `flanged`),
+    # so the answer is still +z. This is the regime a plain bowl cannot reach: here the widest atom
+    # is at twice the rim, as a hexamer's tiling corner is, so bands placed at a fraction of the
+    # widest radius would be measuring the flange.
+    coords = flanged(bowl())
+    radii = np.linalg.norm(coords[:, :2], axis=1)
+    assert radii.max() == pytest.approx(2.0 * RIM)      # the flange really is twice the funnel
+    assert np.allclose(concave_face(coords, np.zeros(3), Z, RIM), Z)
+
+
+def test_bands_placed_off_the_widest_atom_would_get_the_flanged_bowl_wrong():
+    """Why the bands are measured against the funnel radius. Not a test of production code.
+
+    This recomputes the REJECTED rule — bands at a fraction of the widest radius — on the same
+    coordinates, to show that it does not agree with the construction. It is marked as such so no
+    one reads it as a second implementation of the shipped measure: the shipped rule's own answer is
+    asserted in the test above.
+    """
+    coords = flanged(bowl())
+    widest = np.linalg.norm(coords[:, :2], axis=1).max()
+    along, radius = coords[:, 2], np.linalg.norm(coords[:, :2], axis=1)
+    near = radius <= 0.25 * widest
+    rim = radius >= 0.75 * widest
+    rejected_plus = along[rim].max() - along[near].max()
+    rejected_minus = along[near].min() - along[rim].min()
+    # The rejected rule reads the flange, which slopes the other way, and so answers -z for a bowl
+    # that opens along +z by construction. The shipped rule's answer on these same coordinates is
+    # asserted in the test above.
+    assert rejected_minus > rejected_plus
+
+
+def test_the_rim_band_reads_the_funnel_edge_and_not_the_middle_of_the_funnel():
+    # Pins _RIM_BAND. A ridge added strictly inside the funnel but below the rim band (at 0.5 x RIM,
+    # between the two bands) must not change the answer; the same ridge placed in the rim band, high
+    # enough to outweigh the bowl, must flip it. A rim band widened to 0.5 or narrowed to 1.0 fails
+    # one of the two.
+    from bmcpore.rosetta.geometry import _RIM_BAND
+
+    assert _RIM_BAND == 0.75
+    base = bowl()
+
+    def ridge(radius, height, n=60):
+        theta = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+        return np.column_stack([radius * np.cos(theta), radius * np.sin(theta), np.full(n, height)])
+
+    between = np.vstack([base, ridge(0.5 * RIM, -60.0)])
+    assert np.allclose(concave_face(between, np.zeros(3), Z, RIM), Z)
+    in_band = np.vstack([base, ridge(0.9 * RIM, -60.0)])
+    assert np.allclose(concave_face(in_band, np.zeros(3), Z, RIM), -Z)
+
+
+def test_the_near_axis_band_reads_the_pore_mouth_and_not_the_middle_of_the_funnel():
+    # Pins _AXIS_BAND, the same way round: a feature at 0.5 x RIM is in neither band, one at
+    # 0.1 x RIM is in the near-axis band and decides the answer.
+    from bmcpore.rosetta.geometry import _AXIS_BAND
+
+    assert _AXIS_BAND == 0.25
+    base = bowl()
+
+    def plug(radius, height, n=40):
+        theta = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+        return np.column_stack([radius * np.cos(theta), radius * np.sin(theta), np.full(n, height)])
+
+    between = np.vstack([base, plug(0.5 * RIM, 80.0)])
+    assert np.allclose(concave_face(between, np.zeros(3), Z, RIM), Z)
+    in_band = np.vstack([base, plug(0.1 * RIM, 80.0)])
+    assert np.allclose(concave_face(in_band, np.zeros(3), Z, RIM), -Z)
+
+
+def test_a_sidechain_reaching_in_over_the_axis_moves_the_measurement():
+    """Why `concave_face` must be given backbone atoms only.
+
+    ORACLE: the bowl's own face is +z by construction. A single atom standing up over the axis - a
+    pore lysine's NZ, which on 3NGK is what sets the near-axis surface - changes the recession by its
+    own height, and a tall enough one inverts the answer. The funnel's geometry must not move with
+    the residue being scanned, so the pose reader passes backbone atoms; this test is what says the
+    requirement is real rather than cautious.
+    """
+    base = bowl()
+    plain = recessions(base)
+    nz = np.array([[0.0, 0.0, 5.0]])          # r = 0, t = +5: a sidechain tip over the mouth
+    with_nz = recessions(np.vstack([base, nz]))
+    # ORACLE from the construction: the bowl's top surface reaches `depth` = 16.0 A at its rim, which
+    # is the rim band, and the tip at +5.0 A now stands higher than any of the bowl near the axis, so
+    # it sets the near-axis surface and the +z recession becomes exactly 16.0 - 5.0.
+    assert with_nz[0] == pytest.approx(16.0 - 5.0)
+    assert with_nz[0] < plain[0]
+    assert np.allclose(concave_face(np.vstack([base, nz]), np.zeros(3), Z, RIM), Z)
+    tall = np.array([[0.0, 0.0, 40.0]])
+    assert np.allclose(concave_face(np.vstack([base, tall]), np.zeros(3), Z, RIM), -Z)
+
+
+def test_the_funnel_radius_must_be_positive_and_bounds_what_is_read():
+    for bad in (0.0, -16.0):
+        with pytest.raises(ValueError, match="funnel_radius"):
+            concave_face(bowl(), np.zeros(3), Z, bad)
+    # A funnel radius so small that the rim band holds nothing is "no data", not an answer from the
+    # near-axis band alone.
+    assert np.isnan(concave_face(bowl(rim_radius=RIM), np.zeros(3), Z, 0.001)).all()
