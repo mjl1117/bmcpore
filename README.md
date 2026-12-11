@@ -81,8 +81,13 @@ heard of Rosetta. The licence-dependent tests are marked `rosetta` and deselecte
 
 ### What else is deliberately absent, and how to get each
 
-Nothing here is missing by oversight. `.gitignore` enforces each of these, and
-`tests/test_ligands.py` and `tests/test_structure.py` assert that no such file is tracked.
+Nothing here is missing by oversight, and the rule is tested rather than merely stated.
+`.gitignore` does the enforcing; `tests/test_structure.py` asserts that a structure written
+anywhere — under `out/`, in the repository root, in a directory no rule names — is ignored, that
+the rule does not swallow the source tree with it, and that **no structure file is tracked**.
+`tests/test_ligands.py` does the same for Rosetta params files and `molfile_to_params.py`. Tracked
+and ignorable are different claims: a file force-added before a rule existed stays tracked forever,
+so both are checked.
 
 | Absent | Why | How to get it |
 |---|---|---|

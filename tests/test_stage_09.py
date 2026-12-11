@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import importlib
+import itertools
 import json
 import math
 import pathlib
@@ -931,10 +932,16 @@ def test_the_module_docstring_spells_the_whole_checkpoint_key():
     assert s09._KEY == ("residue_num", "mut_aa", "ligand", "site", "tier")   # the behaviour under test
     spelled = "(" + ", ".join(s09._KEY) + ")"
     assert spelled in s09.__doc__
-    # and no shorter prefix is left standing elsewhere in the docstring, which is how the stale
-    # four-part spelling survived beside the correct one
-    for n in range(1, len(s09._KEY)):
-        assert "(" + ", ".join(s09._KEY[:n]) + ")" not in s09.__doc__
+
+    # And no shorter spelling of the key is left standing beside the correct one, which is exactly
+    # how the stale four-part version survived: `(residue_num, mut_aa, ligand, tier)` dropped a
+    # part from the MIDDLE, so it is a subsequence of `_KEY` and not a prefix of it. A prefix-only
+    # check -- the first version of this leg -- passed with the stale spelling appended, which is
+    # the shape-7 defect of describing an exercise it did not perform. Every proper subsequence is
+    # checked instead, which is 30 strings for a five-part key.
+    for size in range(1, len(s09._KEY)):
+        for shorter in itertools.combinations(s09._KEY, size):
+            assert "(" + ", ".join(shorter) + ")" not in s09.__doc__, shorter
 
 
 def test_a_killed_run_resumes_without_redocking_what_it_already_did(world):

@@ -13,6 +13,7 @@ import pytest
 from .conftest import ROOT
 
 DOC = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+TESTS_README = (ROOT / "tests" / "README.md").read_text(encoding="utf-8")
 
 
 def _collected(marker: str) -> list[str]:
@@ -39,6 +40,18 @@ def test_the_deselected_counts_in_the_doc_match_what_pytest_collects(collected):
     assert f"| `network` | {network} |" in DOC and f"| `slow` | {slow} |" in DOC
     assert f"| `rosetta` | {rosetta} |" in DOC
     assert f"`N passed, {network + slow + rosetta} deselected`" in DOC
+
+
+def test_the_counts_in_the_tests_readme_match_what_pytest_collects(collected):
+    """`tests/README.md` carried "Thirty-one tests are deselected: eleven ... one ... nineteen"
+    while the real figures were 11, 1 and 52 -- wrong by a factor of two for the whole of the
+    previous plan, because `docs/testing.md` was pinned here and that file was not. Same mechanism,
+    now applied to both.
+    """
+    network, slow, rosetta = (len(collected[m]) for m in ("network", "slow", "rosetta"))
+    assert f"{network + slow + rosetta} tests are deselected" in TESTS_README
+    for count, marker in ((network, "network"), (slow, "slow"), (rosetta, "rosetta")):
+        assert f"{count} marked `{marker}`" in TESTS_README, (count, marker)
 
 
 def test_the_per_file_split_in_the_doc_matches_collection(collected):

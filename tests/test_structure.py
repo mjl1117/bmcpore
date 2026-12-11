@@ -7,6 +7,7 @@ so the cleaning is exercised on the cases that make a crystal structure differ f
 The fetch is tested against a faked ``requests.get``; the tests that really reach RCSB are marked
 ``network`` and are deselected by default.
 """
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +28,8 @@ from bmcpore.structure import (
     verify_chain_content,
     verify_chains,
 )
+
+from .conftest import ROOT
 
 SEQ = "KSAVLGEIQD" * 5  # fifty residues, numbered 1..50: covers the pore positions 37 and 40 and anchors 38 and 42
 CHAINS = ["A", "B", "C", "D", "E", "F"]
@@ -571,6 +574,88 @@ def test_the_file_check_and_the_pose_lookup_agree_on_when_a_position_resolves(tm
     except PositionNotFound:
         by_pose = False
     assert by_file == by_pose == resolves
+
+
+# --------------------------------------------------------------------------------------------
+# What may never be committed
+# --------------------------------------------------------------------------------------------
+# "No structure is committed" is the module docstring's first claim and one of the repository's
+# headline constraints, and until this section existed nothing checked it -- the README said these
+# tests asserted it while only the ligand suite had an equivalent. The two halves are separate
+# claims: that the ignore rules would catch a structure written anywhere, and that none is tracked
+# today. A repository can satisfy either one alone.
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+
+
+def _ignored(path: str) -> bool:
+    """Whether `.gitignore`'s rules cover `path`, asked of the rules and not of the index.
+
+    `--no-index` is load-bearing: without it `git check-ignore` answers "not ignored" for anything
+    already tracked, regardless of the rules, which would silently disarm any assertion made about
+    a tracked path.
+    """
+    r = _git("check-ignore", "--no-index", "-q", path)
+    assert r.returncode in (0, 1), f"git check-ignore failed on {path}: {r.stderr}"
+    return r.returncode == 0
+
+
+# Each path is a place a structure really lands: a stage output, the cached RCSB assembly, a
+# mmCIF, the repository root, and a directory no rule names. The root and stray cases are the ones
+# an `out/`-only ignore rule would miss.
+@pytest.mark.parametrize("path", ["out/pdua/prepared.pdb", "out/pdua/rcsb/3NGK.pdb1",
+                                  "out/pdua/rcsb/3NGK.cif", "3NGK.pdb", "stray/anywhere.pdb",
+                                  "inputs/pdua/5D6V.pdb1"])
+def test_a_structure_written_anywhere_is_gitignored(path):
+    assert _ignored(path), f"{path} would be committable"
+
+
+def test_the_ignore_rule_does_not_also_swallow_this_repositorys_own_sources():
+    """The counterweight: a rule broad enough to ignore every structure could ignore the source
+    tree with it, and then the test above would pass on a repository that commits nothing at all.
+
+    This is why `_ignored` passes `--no-index`. Without it `git check-ignore` reports every file in
+    the index as not-ignored whatever the rules say, so each path below -- all four tracked -- came
+    back "not ignored" unconditionally and the assertion could not fail. A mutation run that
+    prepended `*` to `.gitignore` is what exposed it.
+    """
+    for path in ("README.md", "src/bmcpore/structure.py", "tests/test_structure.py",
+                 "inputs/pdua/aligned_muscle5.fasta"):
+        assert not _ignored(path), f"{path} is ignored"
+
+
+_STRUCTURE_SUFFIXES = (".pdb", ".pdb1", ".cif", ".ent", ".mmcif")
+
+
+def _structure_files(paths) -> list[str]:
+    """Those of `paths` that name a structure, by extension and case-insensitively."""
+    return sorted(p for p in paths if p.lower().endswith(_STRUCTURE_SUFFIXES))
+
+
+def test_the_structure_filter_selects_structures_and_nothing_else():
+    """A self-test of the predicate the check below rests on, in the spirit of
+    `test_rosetta_session.py`'s self-test of its marker helper. `git add -f` on the real index and
+    `git init` in a scratch directory were both refused by this environment's sandbox, so a filter
+    that quietly matched nothing could not be caught by forcing a structure into the index -- it is
+    caught here instead, on a constructed list.
+    """
+    assert _structure_files(["out/prepared.pdb", "rcsb/3NGK.PDB1", "x.cif", "m.ent", "m.mmcif"]) == [
+        "m.ent", "m.mmcif", "out/prepared.pdb", "rcsb/3NGK.PDB1", "x.cif"]
+    assert _structure_files(["README.md", "src/bmcpore/structure.py", "a.pdb.manifest.json",
+                             "notes.pdf", "aligned.fasta"]) == []
+
+
+def test_no_structure_file_is_tracked():
+    """Tracked, not merely ignorable: a file added with `git add -f` before the rule existed stays
+    tracked forever and no `check-ignore` test would ever notice it.
+    """
+    tracked = _git("ls-files").stdout.splitlines()
+    assert tracked, "git ls-files returned nothing; this check would pass vacuously"
+    assert "src/bmcpore/structure.py" in tracked, "git ls-files did not list the package"
+    bad = _structure_files(tracked)
+    assert bad == [], f"structure files are tracked: {bad}"
 
 
 # --------------------------------------------------------------------------------------------

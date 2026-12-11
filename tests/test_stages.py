@@ -359,6 +359,18 @@ def test_stageio_for_regime_carries_scope():
     assert StageIO.for_regime(make_cfg()).scope == "selected"
 
 
+def test_the_stageio_default_scope_is_the_one_the_cli_defaults_to():
+    """`StageIO.scope` spells `"selected"` as a literal while `cli.py` uses `SCOPES[0]`, because
+    `common.py` cannot import stage 08 -- stage 08 imports `common`. The literal is therefore
+    deliberate, and this is the pin that makes reordering `SCOPES` fail here rather than silently
+    give the CLI and the dataclass two different defaults.
+    """
+    from bmcpore.stages.s08_ddg_scan import SCOPES
+    assert dataclasses.fields(StageIO)
+    default = next(f.default for f in dataclasses.fields(StageIO) if f.name == "scope")
+    assert default == SCOPES[0] == "selected"
+
+
 @pytest.mark.parametrize("io_scope, passed, table", [
     ("all", None, "ddg_scan_all.csv"),
     ("selected", None, "ddg_scan_selected.csv"),

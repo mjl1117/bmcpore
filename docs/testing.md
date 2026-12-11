@@ -96,7 +96,9 @@ commit `7c9406f` (2026-12-08) gave `636 passed, 7 deselected`, and `pytest -m ne
 (2026-12-10), with stage 09 in place, gave `1147 passed, 64 deselected`, and
 `pytest -m rosetta` gave `52 passed` in 80 s. `--scope` was then wired onto the CLI and the
 documentation checks in `tests/test_repo_docs.py` added; a fourth snapshot the same day gave
-`1165 passed, 64 deselected`. Nothing added there is marked, so `pytest -m rosetta` was unchanged at
+`1165 passed, 64 deselected`. The review round that followed added the committed-structure
+guards in `tests/test_structure.py` and the per-marker path-sweep exemptions; a fifth snapshot gave
+`1182 passed, 64 deselected`. Nothing added in either is marked, so `pytest -m rosetta` stayed at
 `52 passed` and the deselected count did not move.
 
 The `rosetta` tests need no network and no committed structure: the assembly they score is built

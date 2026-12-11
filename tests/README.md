@@ -1,8 +1,10 @@
 # tests/
 
-Offline by default and needing no PyRosetta. Sixty-four tests are deselected: eleven marked
-`network`, one marked `slow`, and fifty-two marked `rosetta`, which need the user's own PyRosetta
-licence and install. `docs/testing.md` has the counts — pinned there against what pytest actually
+Offline by default and needing no PyRosetta. 64 tests are deselected: 11 marked `network`,
+1 marked `slow`, and 52 marked `rosetta`, which need the user's own PyRosetta licence and install.
+(Digits rather than words so `test_docs_testing.py` can pin them against what pytest collects —
+these counts were wrong by a factor of two for the whole of the previous plan because nothing
+checked this file.) `docs/testing.md` has the counts — pinned there against what pytest actually
 collects, by `test_docs_testing.py` — how to run them, and how to run the suite when pytest and
 Biopython live in different conda environments.
 
@@ -42,7 +44,7 @@ it look like evidence for the hypothesis it was never testing.
 | `test_rosetta_variants.py` | One scoring function for baseline and mutant. Pure and in the default run: the one-function invariant itself, ddG's sign convention and NaN rule, which trial is kept, the seed derivation, and the residue lookup against a stand-in pose. Marked `rosetta`: the packer task, the move map and the real packing protocol, against an assembly built in memory |
 | `test_rosetta_docking.py` | Docking at the pore, in the funnel, and unconstrained. Pure and in the default run: the measurements a result is made of, the funnel ball's geometry, the convergence measure's NaN rule and the trajectory seeds. Marked `rosetta`: that no restraint reaches the score, that the unconstrained mode attaches none, that the trajectories are independent, the three modes' placements, and that an interface the analyzer never found is reported as no data on its own report rather than as its 0.0 sentinel, while a real interface measured at 0.0 is kept, against a cone assembly built in memory |
 | `test_scan.py` | Variant enumeration, tier partition, empty and disagreeing inputs, and promotion against the measured spread including the 0.0 and NaN cases. Pure: needs no PyRosetta |
-| `test_structure.py` | Cleaning an assembly to protein-only chains (six models of chain A become chains A to F), chain verification, the RCSB fetch against a faked `requests.get`, and back-mutations against a stand-in pose. Every assembly is generated into `tmp_path`: no structure is committed, and `*.pdb` and `*.pdb1` are gitignored on purpose. Marked `network`: the three that really reach RCSB. Marked `rosetta`: one back-mutation on a real pose |
+| `test_structure.py` | Cleaning an assembly to protein-only chains (six models of chain A become chains A to F), chain verification, the RCSB fetch against a faked `requests.get`, and back-mutations against a stand-in pose. Every assembly is generated into `tmp_path`: no structure is committed, and `*.pdb` and `*.pdb1` are gitignored on purpose. Also that a structure written anywhere is gitignored, that the rule does not swallow the source tree with it, and that no structure file is tracked — tracked and ignorable being different claims. Marked `network`: the three that really reach RCSB. Marked `rosetta`: one back-mutation on a real pose |
 | `test_stage_06.py` | Stage 06 end to end against a locally generated assembly: chain refusals before anything is written, the no-op, `--force` and `--dry-run` contract, and one `rosetta` test that reverts a mutation on a real pose |
 | `fixtures/` | Small hand-written inputs |
 | `test_ligands.py` | PubChem 3D fetch (404 and flat records refused, naming the CID), SDF to molfile, and params generation against a faked runner: a failure leaves nothing, a missing Rosetta release raises the session's message. Also that generated ligand files are gitignored and no Rosetta file is tracked. Marked `network`: the two that really reach PubChem |
