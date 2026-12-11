@@ -1,7 +1,7 @@
 # tests/
 
-Offline by default and needing no PyRosetta. 64 tests are deselected: 11 marked `network`,
-1 marked `slow`, and 52 marked `rosetta`, which need the user's own PyRosetta licence and install.
+Offline by default and needing no PyRosetta. 65 tests are deselected: 11 marked `network`,
+1 marked `slow`, and 53 marked `rosetta`, which need the user's own PyRosetta licence and install.
 (Digits rather than words so `test_docs_testing.py` can pin them against what pytest collects —
 these counts were wrong by a factor of two for the whole of the previous plan because nothing
 checked this file.) `docs/testing.md` has the counts — pinned there against what pytest actually

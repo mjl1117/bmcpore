@@ -494,6 +494,76 @@ def test_sidechains_are_free_inside_the_shell_and_fixed_outside(pose):
 
 
 @pytest.mark.rosetta
+def test_the_minimisation_shell_is_evaluated_before_the_pack_not_after(monkeypatch, pose):
+    """The shell handed to ``_move_map`` is the one the packer's task was built from.
+
+    The invariant at stake is the module's central one: a baseline and a mutant may not differ in
+    anything but ``target_aa``. A ``NeighborhoodResidueSelector`` evaluated after packing is a
+    neighbourhood of the *packed* sidechains, and the packed conformation depends on the
+    substitution — so re-evaluating it would give the baseline and the mutant different
+    minimisation shells, for some substitutions and not others.
+
+    Observed through the selector rather than through a ddG: which residue falls in or out depends
+    on the target, so a test that mutated and compared shells would pass vacuously on any
+    substitution that happens not to shift one. What is pinned instead is *when* the selector is
+    evaluated, which is substitution-independent and cannot pass vacuously: the recorded identity
+    of the target residue at evaluation time is the wild-type S only if the evaluation preceded the
+    pack, and the post-pack code path recorded G.
+    """
+    import pyrosetta
+
+    resnums = find_equivalent_residues(pose, 40, CHAINS)
+    assert pose.residue(resnums[0]).name1() == "S"  # the discriminator below needs S != G
+    sfxn = pyrosetta.create_score_function(PROTOCOL.score_function)
+
+    seen_at_evaluation: list[str] = []
+    evaluated: list[list[int]] = []
+    real_factory = variants._task_factory
+
+    class _RecordingShell:
+        """The real selector, recording what the pose looked like each time it was evaluated."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def apply(self, p):
+            seen_at_evaluation.append(p.residue(resnums[0]).name1())
+            chosen = self._inner.apply(p)
+            evaluated.append([i for i in range(1, p.total_residue() + 1) if chosen[i]])
+            return chosen
+
+    def recording_factory(*args, **kwargs):
+        tf, shell = real_factory(*args, **kwargs)
+        return tf, _RecordingShell(shell)
+
+    monkeypatch.setattr(variants, "_task_factory", recording_factory)
+
+    handed_to_move_map: list[list[int]] = []
+    real_move_map = variants._move_map
+
+    def recording_move_map(p, in_shell, backbone):
+        handed_to_move_map.append([i for i in range(1, p.total_residue() + 1) if in_shell[i]])
+        return real_move_map(p, in_shell, backbone)
+
+    monkeypatch.setattr(variants, "_move_map", recording_move_map)
+
+    work = pyrosetta.Pose(pose)
+    variants._pack_and_minimize(work, resnums, "G", PROTOCOL.repack_radius, PROTOCOL, sfxn)
+
+    assert seen_at_evaluation == ["S"], (
+        "the shell must be evaluated exactly once, on the input conformation; it saw "
+        f"{seen_at_evaluation}"
+    )
+    assert work.residue(resnums[0]).name1() == "G"  # the pack really did run and really did mutate
+    assert len(handed_to_move_map) == 1
+    assert handed_to_move_map[0] == evaluated[0]
+    # Non-vacuity: a shell that was empty, or that held only the target positions, would satisfy
+    # the equality above however the shell were computed.
+    assert set(resnums) <= set(evaluated[0])
+    assert [i for i in evaluated[0] if i not in resnums], "no neighbour in the shell"
+
+
+@pytest.mark.rosetta
 def test_all_equivalent_chains_are_mutated_not_only_the_first(monkeypatch, pose):
     """The behaviour the name claims: after the call every equivalent position holds the target.
 

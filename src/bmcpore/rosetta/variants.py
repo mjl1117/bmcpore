@@ -214,11 +214,19 @@ def _pack_and_minimize(pose, resnums, target_aa, radius, protocol, sfxn) -> None
     )
 
     tf, shell = _task_factory(resnums, target_aa, radius)
+    # The shell is evaluated once, here, against the conformation the packer's task is built from.
+    # Evaluating it again after packing would make it a neighbourhood of the *packed* sidechains,
+    # and the packed conformation depends on target_aa -- so the minimisation shell would depend on
+    # the substitution. Measured on a real pose: mutating to G at a pore position moved one residue
+    # out of the shell and another in, while Y, W and A left it unchanged. That is exactly the
+    # difference a baseline and a mutant may not have between them.
+    in_shell = shell.apply(pose)
+
     packer = PackRotamersMover(sfxn)
     packer.task_factory(tf)
     packer.apply(pose)
 
-    mm = _move_map(pose, shell.apply(pose), protocol.backbone_minimization)
+    mm = _move_map(pose, in_shell, protocol.backbone_minimization)
     MinMover(mm, sfxn, "lbfgs_armijo_nonmonotone", 0.01, True).apply(pose)
 
 
