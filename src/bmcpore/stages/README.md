@@ -7,6 +7,10 @@ The stage contract lives in `__init__.py` and that docstring is the authority: w
 receives, what `--force` and `--dry-run` mean, when a stage may skip, and the invariant that
 `StageResult.outputs` only ever names files that exist. Adding a stage is one import and one
 registry entry.
+The numeric prefix is the run order and the registry in `__init__.py` is what the CLI reads, so a
+stage is reachable only once it is registered. A stage writes its manifest last, which is what
+makes the manifest a commit marker rather than a progress note.
+
 
 | File | Holds |
 |---|---|
