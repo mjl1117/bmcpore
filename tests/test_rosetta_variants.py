@@ -721,6 +721,18 @@ def test_fa_rep_is_the_weighted_term_of_the_trial_that_was_kept(pose):
 
     The trials are reproduced here from the protocol's own seeds and scored with the primitives,
     independently of how ``_run_protocol`` picks and reports them.
+
+    **A deliberate independent oracle. Do not "fix" it by comparing against fixed energies.** The
+    expectation is rebuilt from the protocol's own seeds and the production primitives rather than
+    pinned to numbers measured once, because the claim is a *relationship* -- that the reported
+    ``fa_rep`` is the weighted term of the same trial the reported total came from -- and a pair of
+    constants cannot express it: they would pass whatever trial the code reported, and would have to
+    be re-measured on every Rosetta build. That makes this the test closest to the line against
+    reimplementing the code it tests, and the independence is what keeps it on the right side of it:
+    it reconstructs the trials from the seeds and the score function, and never calls
+    ``_keep_best``, ``_running_best`` or ``_conclude``, which are the decisions under test. The
+    assertion that the weight is not 1.0, and the last line asserting the unweighted term would
+    *not* match, are what stop it passing on a coincidence.
     """
     import pyrosetta
     from pyrosetta.rosetta.core.scoring import ScoreType

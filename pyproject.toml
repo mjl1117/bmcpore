@@ -9,6 +9,9 @@ description = "Pore-residue engineering pipeline for bacterial microcompartment 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+# 3.10, not the 3.11 the plan's Tech Stack line names: nothing here needs 3.11, and the one
+# 3.11-only import in the suite (tomllib, in tests/test_cli.py) falls back to tomli. This file
+# is the authority for the supported floor; the plan is a dated record of what was expected.
 requires-python = ">=3.10"
 dependencies = [
     "biopython>=1.83,<2",

@@ -613,3 +613,60 @@ def test_a_funnel_restraint_ball_with_no_volume_is_refused(tmp_path):
         data = {**MINIMAL, "docking": {**MINIMAL["docking"], "funnel_restraint_radius": bad}}
         with pytest.raises(ConfigError, match="funnel_restraint_radius"):
             load_config(_write(tmp_path, data))
+
+
+# ── load-time sanity on the docking numbers (parked P2) ───────────────────────
+# Each of these already failed, but late: `constraint_stdev` and `constraint_distance` inside
+# `add_pore_constraints`, `n_trajectories` inside `trajectory_seeds`, a bare-string `ligands` inside
+# `_ligands_of`. Late means after the prepared assembly and a cached pose have been loaded, and for
+# the string case it means a message naming `['1', '2', 'P', 'D']`. The reader these matter to is
+# writing their first config for their own shell protein.
+
+def _tier(base, name, key, value):
+    tiers = {**base["docking"]["tiers"]}
+    tiers[name] = {**tiers[name], key: value}
+    return _mut(base, "docking", "tiers", tiers)
+
+
+@pytest.mark.parametrize("key", ["constraint_distance", "constraint_stdev"])
+@pytest.mark.parametrize("value", [0.0, -1.0])
+def test_a_restraint_with_no_width_or_no_target_distance_is_refused_at_load(tmp_path, key, value):
+    with pytest.raises(ConfigError, match=f"docking.{key} must be positive"):
+        load_config(_write(tmp_path, _mut(MINIMAL, "docking", key, value)))
+
+
+def test_a_docking_block_with_no_tiers_at_all_is_refused_at_load(tmp_path):
+    """An EMPTY tier is legitimate and stays legitimate; no tier at all is not.
+
+    Both halves asserted, because a check written as "tiers must be non-empty and so must each
+    tier" would take the shipped configs' empty `screen` with it -- and design 9 turns on that
+    distinction: under the pore scope `selected_minus_pore` resolves to nothing and the screen tier
+    is kept, empty.
+    """
+    with pytest.raises(ConfigError, match="at least one tier"):
+        load_config(_write(tmp_path, _mut(MINIMAL, "docking", "tiers", {})))
+    kept = load_config(_write(tmp_path, MINIMAL))
+    assert set(kept.docking.tiers) == {"primary", "screen"}
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_a_tier_that_would_sample_nothing_is_refused_at_load(tmp_path, value):
+    with pytest.raises(ConfigError, match="n_trajectories must be at least 1"):
+        load_config(_write(tmp_path, _tier(MINIMAL, "screen", "n_trajectories", value)))
+
+
+def test_a_bare_string_ligands_that_is_not_all_is_refused_with_the_list_spelled_out(tmp_path):
+    """`ligands: 12PD` for `ligands: [12PD]` is the mistake, and the message has to name the fix.
+
+    Without this the string reaches `_ligands_of`, which iterates it character by character and
+    reports `tier ligand(s) ['1', '2', 'P', 'D'] are not configured ligands`.
+    """
+    with pytest.raises(ConfigError, match=r"not a ligand list") as e:
+        load_config(_write(tmp_path, _tier(MINIMAL, "screen", "ligands", "12PD")))
+    assert "[12PD]" in str(e.value)
+    # "all" is the one string that is not a list, and it still loads
+    assert load_config(_write(tmp_path, _tier(MINIMAL, "screen", "ligands", "all"))
+                       ).docking.tiers["screen"].ligands == "all"
+    # and so does a real one-element list, so the check is not refusing the correct spelling
+    assert load_config(_write(tmp_path, _tier(MINIMAL, "screen", "ligands", ["12PD"]))
+                       ).docking.tiers["screen"].ligands == ["12PD"]

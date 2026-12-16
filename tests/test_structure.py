@@ -130,6 +130,41 @@ def test_six_models_of_chain_a_become_six_chains(tmp_path):
     assert all(len(v) == len(SEQ) for v in per_chain.values())
 
 
+def test_the_author_chain_identifiers_are_recorded_not_discarded_by_relabelling(tmp_path):
+    """Relabelling is lossy, and the identifiers it drops are the provenance the README sells.
+
+    Three cases, because the loss is not the same in each. A deposited file whose models carry
+    distinct identifiers loses all of them, and that is the one this is for. RCSB's real 3NGK
+    assembly writes every model as chain `A` (measured on the downloaded file), so there six copies
+    of `A` is the honest record rather than the `F, E, D, C, B, A` it might be assumed to be. A
+    single-model file is relabelled not at all, and the key repeats `chains` rather than being
+    dropped, so a consumer need not know which kind of file produced it.
+    """
+    authors = ["F", "E", "D", "C", "B", "A"]
+    lines, serial = ["HEADER    GENERATED FOR TESTS"], 0
+    for m, author in enumerate(authors):
+        lines.append(f"MODEL     {m + 1:>4}")
+        body, serial = _chain_lines(author, 30.0 * m, altloc=False, waters=0, ligand=False, serial=serial)
+        lines += body + ["TER", "ENDMDL"]
+    raw = tmp_path / "distinct.pdb1"
+    raw.write_text("\n".join(lines + ["END"]) + "\n", encoding="utf-8")
+
+    report = clean_assembly(raw, tmp_path / "distinct_clean.pdb")
+    assert report.chains == CHAINS                      # relabelled, as before
+    assert report.author_chain_ids == authors           # and what they were called is kept
+    assert report.author_chain_ids != report.chains, "the fixture no longer exercises a relabelling"
+
+    # the real assembly's shape: every model is chain A, so the record is six copies of A
+    same = clean_assembly(write_assembly(tmp_path / "same.pdb1", CHAINS, layout="models"),
+                          tmp_path / "same_clean.pdb")
+    assert same.chains == CHAINS and same.author_chain_ids == ["A"] * 6
+
+    # single model: nothing is relabelled, and the key is present rather than omitted
+    single = clean_assembly(write_assembly(tmp_path / "one.pdb1", "XYZ", layout="chains"),
+                            tmp_path / "one_clean.pdb")
+    assert single.author_chain_ids == single.chains == ["X", "Y", "Z"]
+
+
 def test_a_single_model_keeps_the_chain_names_it_has(tmp_path):
     raw = write_assembly(tmp_path / "raw.pdb1", "XYZ", layout="chains")
     assert clean_assembly(raw, tmp_path / "clean.pdb").chains == ["X", "Y", "Z"]

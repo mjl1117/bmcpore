@@ -120,6 +120,19 @@ class CleanReport:
     chains: list[str]
     n_residues: int
     n_atoms: int
+    #: What the author called each chain, positionally aligned with ``chains``: ``author_chain_ids[k]``
+    #: is the identifier the deposited file gave the chain this one named ``chains[k]``. It is the
+    #: one piece of provenance a user tracing a residue back to the PDB entry needs, and relabelling
+    #: is where it was being thrown away.
+    #:
+    #: How much is lost depends on the file. RCSB's biological-assembly ``.pdb1`` for 3NGK writes
+    #: all six models as chain ``A`` (measured: every ATOM record of the downloaded file carries
+    #: ``A``), so there the author identity of ``A`` to ``F`` is six copies of ``A`` and the
+    #: relabelling discards nothing but the ambiguity. A file whose models carry distinct author
+    #: identifiers loses them, and that is what this records. For a single-model file nothing is
+    #: relabelled and this repeats ``chains`` -- recorded either way rather than omitted in that
+    #: case, so a consumer never has to know which kind of file it came from to read the key.
+    author_chain_ids: list[str] = field(default_factory=list)
     #: Residue name -> number of residues dropped (waters, ions, ligands, modified residues).
     dropped_het_residues: dict[str, int] = field(default_factory=dict)
     #: Alternate-conformer atoms dropped; the first conformer of each residue is the one kept.
@@ -222,6 +235,7 @@ def clean_assembly(raw: Path, dest: Path) -> CleanReport:
     return CleanReport(
         n_models=len(models),
         chains=out_chains,
+        author_chain_ids=([c[0] for c in model_chains] if len(models) > 1 else list(out_chains)),
         n_residues=n_residues,
         n_atoms=serial,
         dropped_het_residues={k: len(v) for k, v in sorted(het.items())},
@@ -302,6 +316,23 @@ def verify_chain_content(
     chain F would otherwise pass: the equivalent chains must have equal residue counts, and every
     configured position must resolve to exactly one residue (blank insertion code) in every one of
     them. Per-chain counts are in the message.
+
+    **A deliberate limitation, documented rather than left to be met as a crash.** The equal-count
+    rule is strict, so an assembly whose copies legitimately resolve *different* residues in
+    different subunits -- a loop ordered in five chains and disordered in the sixth, which is
+    ordinary in a BMC shell structure -- is refused, not scanned. Neither 3NGK nor 5D6V is such a
+    structure, but somebody pointing this at their own shell protein may well have one.
+
+    Refusing is the right default: every score in this project is the *assembly's*, computed by
+    mutating all six equivalent chains in one packing run, and an asymmetric assembly scored as
+    though symmetric is a number that looks fine and means nothing. The failure is loud, names the
+    per-chain counts, and happens before any pose is loaded.
+
+    What to do about it is a structural decision, not a flag: model the missing loop and prepare
+    from the completed structure, narrow ``symmetry.equivalent_chains`` to the subunits that really
+    are copies (and ``structure.n_chains`` with it), or relax this check in a commit that says why.
+    There is deliberately no config key for it, because a key would make "score this asymmetric
+    assembly as symmetric" a one-line choice rather than a reviewed one.
     """
     counts = {c: len(residues.get(c, [])) for c in chains}
     faults = []

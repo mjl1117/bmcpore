@@ -6,7 +6,8 @@
 
 **Architecture:** Every ddG and docking score comes from one function, `score_variant()`, called with the wild-type amino acid for a baseline and a substitution for a mutant, so the two can never diverge in protocol. PyRosetta-dependent code is confined to `src/bmcpore/rosetta/` behind thin wrappers; enumeration, tiering, promotion, clash classification and pore geometry are pure functions tested without a licence. Stages follow the existing contract unchanged and reuse `RowCheckpoint` for resume.
 
-**Tech Stack:** Python 3.11+, PyRosetta (user-supplied licence), numpy, pandas, scipy, Biopython, OpenBabel, PyYAML, requests, pytest.
+**Tech Stack:** Python 3.10+ (corrected after implementation: this line said 3.11+, and nothing
+the plan produced needs it — `pyproject.toml`'s `requires-python` is the authority), PyRosetta (user-supplied licence), numpy, pandas, scipy, Biopython, OpenBabel, PyYAML, requests, pytest.
 
 **Spec:** `docs/design/2026-12-08-rosetta-stages-design.md`
 

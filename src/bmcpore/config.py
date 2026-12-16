@@ -410,7 +410,38 @@ def _validate(cfg: RegimeConfig) -> None:
             f"{cfg.docking.funnel_radius}"
         )
     _validate_funnel_ball(cfg)
+    # Load-time sanity on the docking numbers. Each of these already failed, loudly, but LATE: the
+    # stdev and the distance raise inside `add_pore_constraints` and the trajectory count inside
+    # `trajectory_seeds`, which is after the prepared assembly and a cached pose have been loaded.
+    # The target reader is writing their first config for their own shell protein, so these belong
+    # at `load_config`.
+    for key, value in (("constraint_distance", cfg.docking.constraint_distance),
+                       ("constraint_stdev", cfg.docking.constraint_stdev)):
+        if not value > 0:
+            raise ConfigError(
+                f"{cfg.regime}: docking.{key} must be positive, got {value}; a restraint with no "
+                f"width or no target distance restrains nothing"
+            )
+    if not cfg.docking.tiers:
+        raise ConfigError(
+            f"{cfg.regime}: docking.tiers must name at least one tier; an EMPTY tier is a "
+            f"legitimate state, but no tier at all leaves nothing to dock"
+        )
     for name, tier in cfg.docking.tiers.items():
+        if tier.n_trajectories < 1:
+            raise ConfigError(
+                f"docking.tiers.{name}.n_trajectories must be at least 1, got "
+                f"{tier.n_trajectories}; a tier that samples nothing is a tier that reports nothing"
+            )
+        # A bare string is "all" and nothing else. Without this a config writing `ligands: 12PD`
+        # instead of `ligands: [12PD]` reaches `_ligands_of`, which iterates the string character by
+        # character and fails with `tier ligand(s) ['1', '2', 'P', 'D'] are not configured ligands`
+        # -- after the expensive setup, and baffling.
+        if isinstance(tier.ligands, str) and tier.ligands != "all":
+            raise ConfigError(
+                f"docking.tiers.{name}.ligands: {tier.ligands!r} is not a ligand list; write "
+                f"[{tier.ligands}] for one ligand, or \"all\" for every configured ligand"
+            )
         if tier.positions not in TIER_POSITION_SETS:
             raise ConfigError(
                 f"docking.tiers.{name}.positions: {tier.positions!r} is not one of {list(TIER_POSITION_SETS)}"

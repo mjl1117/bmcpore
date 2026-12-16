@@ -11,6 +11,17 @@ that is not a trivial step), verifies the chains against the config, and only th
 :class:`bmcpore.structure.ChainMismatch` before a pose is loaded, before anything is mutated and
 before any existing output is touched.
 
+**The one limitation worth knowing before pointing this at your own shell protein.** The
+verification is strict about the equivalent chains being whole *copies*: equal residue counts, and
+every configured position exactly one residue in every chain. A structure with a loop ordered in
+five subunits and disordered in the sixth -- ordinary in a BMC shell structure, and neither 3NGK nor
+5D6V -- is therefore **refused, not scanned**. That is deliberate: every score downstream is the
+assembly's, computed by mutating all six equivalent chains in one packing run, so an asymmetric
+assembly scored as though symmetric is a plausible-looking number that means nothing. The refusal
+names the per-chain counts and happens before any pose is loaded. See
+:func:`bmcpore.structure.verify_chain_content` for what to do about it; there is no config key to
+switch it off, on purpose.
+
 PyRosetta is needed only when there are back-mutations (PduJ's 5D6V is the K25A crystal). With none,
 as for PduA, the output is the cleaned file and no licence is involved.
 
@@ -179,6 +190,13 @@ def _sidecar(cfg: RegimeConfig, report: CleanReport, per_chain: dict[str, int], 
         "stage": STAGE,
         "pdb_id": cfg.structure.pdb_id,
         "chains": list(per_chain),
+        # The identifiers the deposited file used, positionally aligned with `chains`: without this
+        # nothing in the output says which deposited chain became which. The README sells provenance
+        # -- every output carries a manifest of the hashes it came from -- and a user tracing a
+        # residue back to the PDB entry needs the chain letter that entry used. On 3NGK's assembly
+        # file this is six copies of `A`, measured, not the `F, E, D, C, B, A` the parked finding
+        # assumed; the loss is real for any file whose models carry distinct identifiers.
+        "author_chain_ids": list(report.author_chain_ids),
         "n_residues_per_chain": per_chain,
         "n_models": report.n_models,
         "n_residues": report.n_residues,

@@ -149,7 +149,10 @@ def test_the_only_candidate_is_the_rosetta_tree_script(tmp_path, monkeypatch):
 def test_a_copy_inside_or_beside_the_pyrosetta_package_is_not_consulted(
         tmp_path, monkeypatch, rosetta_set):
     # PyRosetta ships no such script; a stray copy in the package or beside it must not be picked
-    # up, whether or not ROSETTA is set (ROSETTA points at a tree that lacks the script).
+    # up, whether or not ROSETTA is set. When it is set here it points at a path that does NOT
+    # EXIST, so the candidate it contributes is simply absent -- the same outcome as a Rosetta tree
+    # that is present but has no molfile_to_params.py, and the same thing is being asserted either
+    # way: with the real candidate gone, the strays must not stand in for it.
     init, strays = _fake_install(tmp_path)
     assert all(f.is_file() for f in strays)
     monkeypatch.setattr(session, "_pyrosetta_file", lambda: init)

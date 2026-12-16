@@ -335,6 +335,12 @@ def test_every_test_module_the_absence_section_names_really_guards_what_it_claim
     only said so in prose -- a new false claim introduced by the very commit that was correcting
     false claims. The guard now exists; this keeps the citation honest, so the section cannot name
     a module that does not carry such a test.
+
+    This is a check on the citation, not on the behaviour: it requires the cited module to define a
+    test whose NAME matches, so a test with the right name and an empty body would satisfy it.
+    Tightening it would mean parsing assertions. Stated here so the next reader does not over-trust
+    it -- what the named tests actually assert is read in `tests/test_structure.py`,
+    `tests/test_ligands.py` and `tests/test_guards.py`.
     """
     section = README.split("What else is deliberately absent", 1)[1].split("\n## ", 1)[0]
     named = sorted(set(re.findall(r"`(tests/\w+\.py)`", section)))

@@ -254,7 +254,12 @@ result**, and the numbers would move at full depth. No scored table is committed
 only figures in this repository that came off a real docking run.
 
 Stage 06 on 3NGK yields the expected hexamer: 6 chains `A`–`F`, 89 residues each, 534 in total, with
-96 waters and 48 alternate-conformer atoms dropped. Loading the prepared assembly with a ligand
+96 waters and 48 alternate-conformer atoms dropped. `prepared_meta.json` also records
+`author_chain_ids`, what the deposited file called each of those chains, positionally aligned with
+`chains`: on 3NGK's assembly file that is six copies of `A`, because RCSB writes each model of a
+biological assembly as chain `A`. A file whose models carry distinct identifiers would otherwise
+lose them to the relabelling, and that is the one piece of provenance a reader tracing a residue
+back to the PDB entry needs. Loading the prepared assembly with a ligand
 gives 535 residues, the ligand as chain `X` number 1. The prepared assembly's own pore aperture over
 the 37–41 lining of all six chains is **9.0143 Å**, measured both directly and from a cached pose
 — the ring's six chains survive stage 08's pose round trip intact.
@@ -376,6 +381,17 @@ that the numbers are biologically right. If the alignment is ever regenerated, t
 - **Stage 05 replicates two defects of the original estimator on purpose**, a published number only reproduces if its
   bugs do too. The module docstring decomposes exactly what
   differs and why, with the corrected values alongside.
+- **A shell structure whose subunits are not whole copies of one another is refused, not scanned.**
+  Stage 06 requires the chains in `symmetry.equivalent_chains` to hold equal residue counts and to
+  resolve every configured position to exactly one residue each, so a loop ordered in five subunits
+  and disordered in the sixth — ordinary in a BMC shell structure, and true of neither 3NGK nor
+  5D6V — stops the run with a `ChainMismatch` naming the per-chain counts, before any pose is
+  loaded. This is deliberate rather than an oversight: every score downstream is the *assembly's*,
+  computed by mutating all six equivalent chains in one packing run, and scoring an asymmetric
+  assembly as though it were symmetric produces a plausible number that means nothing. If you hit
+  it, model the missing loop and prepare from the completed structure, or narrow
+  `symmetry.equivalent_chains` (and `structure.n_chains`) to the subunits that really are copies.
+  There is no config key to switch the check off, on purpose.
 - Aligner output is not byte-identical across MUSCLE builds and platforms. The committed alignment
   records the build that produced it.
 

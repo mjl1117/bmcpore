@@ -260,8 +260,14 @@ def funnel_ball(
     property of each structure, and a mechanical fraction gets it wrong in a way that looks fine. Half
     the funnel radius, which this function used to assume, puts a ball of radius 8 centred 8 A up
     PduA's face, which leaves even the near throat point (8.9 out, 5.0 up) 9.39 A away - outside the
-    region the funnel mode exists to search. ``load_config`` and this function both refuse a ball that
-    crosses the mid-plane or passes the rim.
+    region the funnel mode exists to search.
+
+    **Where each limit is enforced.** This function refuses a non-positive radius and a ball that
+    reaches down through the mid-plane (``offset <= radius``). It cannot check the rim: it is never
+    given ``funnel_radius``, so it has no rim to check against. That check lives in
+    ``add_funnel_constraints``, which has the measured in-funnel extent, and in
+    ``config._validate_funnel_ball`` at load time. The previous wording here credited this function
+    with both.
 
     **A sphere is the wrong shape for a funnel, and the configured radius is a managed compromise
     rather than a fit.** A funnel is 13.08 A deep on 3NGK and 14.19 A on 5D6V against 16 and 20 A of
