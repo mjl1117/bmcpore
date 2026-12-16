@@ -1,6 +1,8 @@
 # tests/fixtures/
 
 Small hand-written inputs, sized so that a person can verify the expected result by reading them.
+Only `tests/test_conservation.py` reads it today.
+
 
 | File | Holds |
 |---|---|
