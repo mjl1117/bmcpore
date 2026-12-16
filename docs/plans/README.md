@@ -6,6 +6,9 @@ broken into tasks that end in something independently testable.
 A plan holds the decisions an implementer cannot make alone: which files, which signatures, which
 values from the design, and which test proves each task. It is not a transcript of the code. Where
 a plan and the design disagree, the design is the authority.
+The workspace a plan is executed in is gitignored, so the plan committed here is the only record
+of the work that survives in the repository.
+
 
 | File | Implements |
 |---|---|
