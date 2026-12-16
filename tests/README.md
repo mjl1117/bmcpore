@@ -12,6 +12,9 @@ Two kinds of test live here and the difference is load-bearing. A **validation**
 something true independently of the project's hypothesis. A **regression** test asserts the code
 still does what it did. Both are legitimate, but calling a reproducibility pin "validation" makes
 it look like evidence for the hypothesis it was never testing.
+`guards.py` is not a test module -- it defines no tests and pytest collects nothing from it. It
+holds the helpers that more than one guard needs, after private copies of them drifted apart.
+
 
 | File | Covers |
 |---|---|
