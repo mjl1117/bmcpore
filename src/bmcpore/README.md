@@ -2,6 +2,9 @@
 
 The package. Modules are split by responsibility; the pipeline stages that compose them are in
 `stages/`.
+`cli.py` is the only module here that imports from `stages/`. Everything else is imported *by* the
+stages, so the dependency runs one way and a stage can be read without reading the CLI.
+
 
 | Path | Holds |
 |---|---|
