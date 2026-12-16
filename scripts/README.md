@@ -6,6 +6,9 @@ can be deleted without touching the pipeline.
 They exist so that a claim made in the README or a docstring can be re-derived from the data by
 someone who does not trust it. `tests/test_validation_scripts.py` and
 `tests/test_verify_conservation.py` run several of them.
+Run them as `python scripts/<name>.py`. The package installs one console entry point, `bmcpore`,
+and none of these is part of it, so they work from a clone whether or not it has been installed.
+
 
 | File | Does |
 |---|---|
