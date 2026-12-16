@@ -1,6 +1,10 @@
 # docs/
 
 Prose that does not belong in the top-level README.
+Nothing in here is generated. `testing.md`'s counts are pinned against what pytest actually
+collects, by `tests/test_docs_testing.py`, because they were wrong for the whole of the previous
+plan while nothing checked them.
+
 
 | Path | Holds |
 |---|---|
