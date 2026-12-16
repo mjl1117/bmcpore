@@ -6,4 +6,6 @@ Keeping the package under `src/` means the tests import the installed package in
 working directory, so a missing entry in `pyproject.toml` fails in the test run rather than in
 someone else's clone.
 
-This directory is not itself a package: it holds `bmcpore/` and this file, and nothing else.
+This directory is not itself a package. The only things committed here are `bmcpore/` and this
+file; an editable install also leaves a gitignored `bmcpore.egg-info/` beside them, which is why
+`ls src/` shows three entries rather than two.
