@@ -5,6 +5,10 @@ from and what its SHA-256 is.
 
 Both alignments are committed on purpose. The comparison between them is the evidence for refusing
 the pairwise fallback, and it is only reproducible if both are here.
+Nothing in `src/bmcpore/` reads this directory by path. Stages take these files through the CLI's
+`--from-file`, so using the canonical inputs is a choice the caller makes rather than a default
+baked into the code.
+
 
 | File | Holds |
 |---|---|
