@@ -8,6 +8,10 @@ licence and fails only when asked to do the work. `tests/test_rosetta_session.py
 `tests/test_rosetta_variants.py` and `tests/test_rosetta_docking.py` each assert it for their own
 module. PyRosetta is licensed and absent from CI, so the tests that need a real install are marked
 `rosetta` and deselected from the default run (see `docs/testing.md`).
+Nothing in this directory writes to disk -- no module here opens a file, dumps a pose or makes a
+directory. Scoring and docking return values; the stage modules own every output, which is what
+lets a scoring call be tested without a filesystem.
+
 
 | File | Holds | Touches PyRosetta |
 |---|---|---|
