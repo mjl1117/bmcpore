@@ -261,14 +261,14 @@ biological assembly as chain `A`. A file whose models carry distinct identifiers
 lose them to the relabelling, and that is the one piece of provenance a reader tracing a residue
 back to the PDB entry needs. Loading the prepared assembly with a ligand
 gives 535 residues, the ligand as chain `X` number 1. The prepared assembly's own pore aperture over
-the 37–41 lining of all six chains is **9.0143 Å**, measured both directly and from a cached pose
+the 37–41 lining of all six chains is **9.01 Å**, measured both directly and from a cached pose
 — the ring's six chains survive stage 08's pose round trip intact.
 
 Wild-type 3NGK with 1,2-propanediol, 2 trajectories at 50 Monte Carlo cycles, all three modes:
 
 | Mode | Interface ΔG | Contacts | r from the pore axis | On the concave face |
 |---|---|---|---|---|
-| `pore` | −4.2939 REU | 6 | 1.17 Å | no |
+| `pore` | −4.29 REU | 6 | 1.17 Å | no |
 | `funnel` | none found | 2 | 6.26 Å | yes |
 | `unconstrained` | none found | 0 | 17.46 Å | no |
 
@@ -280,11 +280,17 @@ Variant apertures, from `n_trials=2` spot checks and emphatically **not** produc
 
 | Variant | Aperture |
 |---|---|
-| S40S (baseline) | 9.045 Å |
-| S40A | 9.077 Å |
-| **S40W** | **7.850 Å** |
-| K37A | 9.078 Å |
-| K37W | 9.115 Å |
+| S40S (baseline) | 9.05 Å |
+| S40A | 9.08 Å |
+| **S40W** | **7.85 Å** |
+| K37A | 9.08 Å |
+| K37W | 9.12 Å |
+
+Two decimals is as far as these go. They are model geometry from one fixed protocol and one fixed
+seed, not resolved measurements: 3NGK does not constrain a hexamer aperture past the second
+decimal, and these poses are repacked on top of that. The S40W narrowing is far larger than
+anything the protocol's randomness produces, so it stands. The 0.03 Å spread across the other four
+is not, and is not a ranking -- S40A and K37A land on the same figure, which is the honest result.
 
 A bulky residue at 40 constricts the pore by about 1.2 Å; one at 37 does not. That is consistent
 with where the two side chains sit: K37's tip is 8.87 Å from the axis, up in the funnel throat,

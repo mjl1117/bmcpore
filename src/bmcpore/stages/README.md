@@ -49,9 +49,9 @@ production row (author's run):
 
 | `site` | `interface_dg` | `contacts` | r from axis | `on_concave_face` |
 |---|---|---|---|---|
-| `pore` | −4.2939 | 6 | 1.166 Å | `False` |
-| `funnel` | none found | 2 | 6.261 Å | `True` |
-| `unconstrained` | none found | 0 | 17.462 Å | `False` |
+| `pore` | −4.29 | 6 | 1.17 Å | `False` |
+| `funnel` | none found | 2 | 6.26 Å | `True` |
+| `unconstrained` | none found | 0 | 17.46 Å | `False` |
 
 Pore mode binds on the real hexamer. Worth stating because the only `rosetta`-marked docking run in
 the test suite is on a synthetic cone fixture where the ligand drifts off the protein — that is the
@@ -63,12 +63,12 @@ One row per docked variant, keyed on `(residue_num, mut_aa)`, **plus the wild-ty
 first**, at `residue_num` 0 with an empty `ref_aa` and `mut_aa`. The reference is unconditional: a
 table of variant apertures with nothing to read them against cannot say which substitutions open the
 pore and which close it. Prepared 3NGK's own aperture over the 37–41 lining of all six chains is
-9.0143 Å (author's run).
+9.01 Å (author's run).
 
 A single empty `pore_diameter` is one variant with no data and is a legitimate row. **Every** aperture
 being empty is refused: that is the pore lining never having been resolved — realistically a
 `docking.pore_constraint_range` naming residues the pose does not contain — which is a fault in the
 run rather than a result. It is explicitly *not* a guard against chains being lost across stage 08's
-cached-pose round trip; that was measured and ruled out (same six chains, same 9.0143 Å aperture
+cached-pose round trip; that was measured and ruled out (same six chains, same 9.01 Å aperture
 after a repack-and-`dump_pdb` round trip).
 
