@@ -6,6 +6,8 @@ the top-level README from drifting away from the code.
 
 Regenerating these files is a deliberate act. It means the example's output changed, and the diff
 belongs in the same commit as whatever changed it.
+The test that enforces it is `test_worked_example_matches_committed_expected_output`.
+
 
 | File | Holds |
 |---|---|
