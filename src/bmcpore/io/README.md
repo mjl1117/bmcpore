@@ -2,6 +2,9 @@
 
 The two mechanisms that make a stage safe to re-run: content-addressed manifests and append-only
 checkpoints.
+Imported by `align.py` and by every stage module. Nothing else in the package depends on it, so
+the re-run guarantees are a property of the stages rather than of the library code.
+
 
 | File | Holds |
 |---|---|
