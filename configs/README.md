@@ -7,6 +7,9 @@ protein means writing a new file in this directory, not editing code.
 The comments in these files carry decisions that cannot be recovered from the values: why PduA and
 PduJ share a homolog set, why `super5_above` is 5000, why `quantile` is a compute budget. Keep
 them with the values they explain.
+No module hard-codes either filename. `cli.py` names `configs/pdua.yaml` only in the help text for
+`--config`, so a new regime is a new file here and a different `--config`, with no code change.
+
 
 | File | Regime |
 |---|---|
