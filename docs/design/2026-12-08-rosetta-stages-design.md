@@ -538,7 +538,7 @@ docking:
       site: unconstrained
       ligands: [12PD]
       n_trajectories: 500
-    promote: true
+  promote: true
 ```
 
 Two keys there are worth pausing on. `promote` is a plain boolean, not a nested block — an earlier

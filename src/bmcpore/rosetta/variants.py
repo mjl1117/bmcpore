@@ -347,6 +347,11 @@ def score_variant(
     build the mutant, rather than score it, gets the same packing and relaxation a scan applies.
     The pose handed to ``on_best`` is a trial's own working copy that nothing else references: it
     is the caller's to keep, mutate or assign from, and ``apply_back_mutations`` relies on that.
+
+    ``target_aa`` is case-insensitive: it is upper-cased before the canonical-code check and before
+    the protocol sees it, so ``"q"`` and ``"Q"`` are the same request. The refusal message names a
+    canonical one-letter code and says nothing about case, so this is written down rather than left
+    to be discovered by experiment.
     """
     aa = target_aa.upper()
     if aa not in STANDARD_AAS:  # the list: per-residue membership, never a substring of a string

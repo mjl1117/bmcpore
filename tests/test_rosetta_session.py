@@ -11,8 +11,7 @@ import bmcpore.rosetta.session as session
 from bmcpore.rosetta.protocol import ScoreProtocol
 
 from .conftest import ROOT
-
-_MARKERS = ("miniforge3", "/Users/", "/home/", "/opt/homebrew")
+from .guards import PACKAGE_PATH_MARKERS, offending_markers
 
 # A file here may contain only the markers listed for it. config.py spells "/Users/" because it
 # REJECTS config values containing it; it is a marker being matched, not a path being used.
@@ -20,18 +19,11 @@ _PERMITTED_MARKERS: dict[str, frozenset[str]] = {
     "src/bmcpore/config.py": frozenset({"/Users/"}),
 }
 
-
-def _offending_markers(files, permitted):
-    """Map repo-relative path to the markers it contains that it is not permitted to."""
-    offenders = {}
-    for p in files:
-        rel = p.relative_to(ROOT).as_posix()
-        allowed = permitted.get(rel, frozenset())
-        text = p.read_text(encoding="utf-8")
-        hits = [m for m in _MARKERS if m in text and m not in allowed]
-        if hits:
-            offenders[rel] = hits
-    return offenders
+# The marker list is imported rather than spelled again. It was spelled here, and that alone made
+# this file contain every marker a real developer path would -- so its own exemption in
+# `test_repo_docs.py` covered all four and the whole-file sweep could not see a real path added to
+# it. Verified by injection in the final review. Now the only markers this file holds are the three
+# its self-test below writes into a constructed file.
 
 _ORIGINAL_ERROR = session.RosettaUnavailable  # captured before any test reloads the module
 
@@ -192,16 +184,23 @@ def test_no_module_in_the_package_hardcodes_an_environment_path():
     assert files, "discovery found no modules; the check below would pass vacuously"
     assert ROOT / "src" / "bmcpore" / "rosetta" / "session.py" in files
     assert ROOT / "src" / "bmcpore" / "config.py" in files
-    offenders = _offending_markers(files, _PERMITTED_MARKERS)
+    rels = [f.relative_to(ROOT).as_posix() for f in files]
+    offenders = offending_markers(rels, _PERMITTED_MARKERS, PACKAGE_PATH_MARKERS)
     assert offenders == {}, f"hardcoded environment paths: {offenders}"
 
 
-def test_a_permitted_marker_does_not_exempt_the_other_markers(tmp_path, monkeypatch):
-    # The exemption is per marker: a permitted file is still reported for any other one.
-    f = tmp_path / "mod.py"
-    f.write_text('A = "/Users/"\nB = "miniforge3"\nC = "/opt/homebrew"\n')
-    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+def test_a_permitted_marker_does_not_exempt_the_other_markers(tmp_path):
+    """The exemption is per marker: a permitted file is still reported for any other one.
+
+    Kept here as well as in `tests/test_guards.py` because this file passes the *package* marker
+    list, which is the narrower of the two, and a helper that ignored the list it was given would
+    pass the shared self-test and still sweep `src/` for the wrong set.
+    """
+    (tmp_path / "mod.py").write_text('A = "/Users/"\nB = "miniforge3"\nC = "/opt/homebrew"\n')
     permitted = {"mod.py": frozenset({"/Users/"})}
-    assert _offending_markers([f], permitted) == {"mod.py": ["miniforge3", "/opt/homebrew"]}
-    assert _offending_markers([f], {"mod.py": frozenset(_MARKERS)}) == {}
-    assert _offending_markers([f], {}) == {"mod.py": ["miniforge3", "/Users/", "/opt/homebrew"]}
+    def sweep(perm):
+        return offending_markers(["mod.py"], perm, PACKAGE_PATH_MARKERS, root=tmp_path)
+
+    assert sweep(permitted) == {"mod.py": ["miniforge3", "/opt/homebrew"]}
+    assert sweep({"mod.py": frozenset(PACKAGE_PATH_MARKERS)}) == {}
+    assert sweep({}) == {"mod.py": ["miniforge3", "/Users/", "/opt/homebrew"]}

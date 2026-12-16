@@ -7,7 +7,6 @@ against a script written in the test itself. The two tests that really reach Pub
 """
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -25,7 +24,7 @@ from bmcpore.ligands import (
 )
 from bmcpore.rosetta.session import RosettaUnavailable
 
-from .conftest import ROOT
+from .guards import ignored, tracked
 
 
 def _atom_row(x, y, z, el):
@@ -301,24 +300,36 @@ def test_a_script_that_outlives_its_timeout_is_a_runtime_error(monkeypatch, tmp_
 
 
 # ── what may never be committed ───────────────────────────────────────────────
-
-def _git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+# The two halves are separate claims, as in `test_structure.py`: that the ignore rules would catch
+# a generated ligand file written anywhere, and that none is tracked today. Both are asked through
+# `tests/guards.py`, which asks `git check-ignore` with `--no-index` -- these three tests used a
+# local helper without it, which made the negation test below an answer about the index rather than
+# about the rules, and it could not have failed for a tracked path.
 
 
 @pytest.mark.parametrize("path", ["out/pdua/ligands/12PD.params", "out/pdua/ligands/12PD_0001.pdb",
                                   "out/pdua/ligands/sdf/CID259994.sdf", "stray/CID259994.sdf", "12PD.params"])
 def test_generated_ligand_files_are_gitignored(path):
-    assert _git("check-ignore", "-q", path).returncode == 0, path
+    assert ignored(path), f"{path} would be committable"
 
 
 def test_an_example_sdf_is_still_allowed_back_in():
-    assert _git("check-ignore", "-q", "examples/worked.sdf").returncode == 1
+    """The `!examples/*.sdf` negation: the worked example ships its own input."""
+    assert not ignored("examples/worked.sdf")
+
+
+def test_the_ligand_ignore_rules_do_not_also_swallow_this_repositorys_own_sources():
+    """The counterweight the parametrized test above needs.
+
+    A `.gitignore` broad enough to cover every generated ligand file could cover the source tree
+    with it, and then every assertion above would pass on a repository that commits nothing at all.
+    """
+    for path in ("examples/worked_example.py", "src/bmcpore/ligands.py", "tests/test_ligands.py"):
+        assert not ignored(path), f"{path} is ignored"
 
 
 def test_no_rosetta_script_or_params_file_is_tracked():
-    tracked = _git("ls-files").stdout.splitlines()
-    bad = [t for t in tracked if t.endswith(".params") or Path(t).name == "molfile_to_params.py"]
+    bad = [t for t in tracked() if t.endswith(".params") or Path(t).name == "molfile_to_params.py"]
     assert bad == []
 
 

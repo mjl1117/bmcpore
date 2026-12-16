@@ -10,14 +10,20 @@ correction rewords would then be pinned by a test that can no longer fail for th
 `test_directory_docs.py` is the companion: it checks that every directory has a README naming the
 files in it. This file checks that what those READMEs say is so.
 """
+import dataclasses
 import re
 import subprocess
-import sys
+from typing import get_type_hints
 
+import pytest
+import yaml
+
+from bmcpore.config import ConfigError, RegimeConfig, _convert
 from bmcpore.stages import STAGES
 from bmcpore.stages.s08_ddg_scan import SCOPES
 
 from .conftest import ROOT
+from .guards import MACHINE_PATH_MARKERS, offending_markers
 
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
@@ -44,48 +50,37 @@ def _licence_section() -> str:
     assert "deliberately absent" not in section, "the section ran past its own subsections"
     return section
 
-# Paths that exist only on a developer's machine. The same markers as the package-wide check in
-# test_rosetta_session.py, plus the scratch directories an agent-run session leaves behind: a
-# committed test command carrying one of these is not runnable by anybody else.
-_MACHINE_PATHS = ("/Users/", "/home/", "/opt/homebrew", "/usr/local/Cellar",
-                  "miniforge3", "miniconda", "anaconda3", "/private/tmp/", "/private/var/folders/")
-
 # A marker may appear in a file that is *discussing* it rather than using it as a path. The
-# exemption is per file AND per marker, the same shape as `_PERMITTED_MARKERS` in
-# test_rosetta_session.py -- one idiom for this in the repository, not two. A whole-file blanket
-# was the first version and it was wrong: injecting a fresh real path into any exempt file was
-# reported in none of them, while the comment claimed otherwise. Each entry below lists exactly the
-# markers that file legitimately contains today, so any *other* marker appearing in it still fails.
+# exemption is per file AND per marker. A whole-file blanket was the first version and it was
+# wrong: injecting a fresh real path into any exempt file was reported in none of them, while the
+# comment claimed otherwise. Each entry below lists exactly the markers that file legitimately
+# contains today, so any *other* marker appearing in it still fails, and
+# `test_every_permitted_marker_is_one_its_file_still_contains` fails once an entry goes stale.
+#
+# Exactly one file is wholly exempt, and it is the file that defines the marker list. The previous
+# arrangement had two -- this one, and `tests/test_rosetta_session.py`, which spelled its own copy
+# of the four package markers and was therefore exempt for every marker a real developer path would
+# contain, while the comment here claimed one file alone. Both now import the lists from
+# `tests/guards.py`, so each is exempt only for the markers its own self-tests write out.
 _PERMITTED_MARKERS: dict[str, frozenset[str]] = {
     # The guard itself: `/Users/` is the string `load_config` rejects config values for.
     "src/bmcpore/config.py": frozenset({"/Users/"}),
     # Exercises that guard, so it spells the rejected prefix.
     "tests/test_config.py": frozenset({"/Users/"}),
-    # The package-wide marker check: its `_MARKERS` tuple and its self-test spell all four.
-    "tests/test_rosetta_session.py": frozenset({"/Users/", "/home/", "/opt/homebrew", "miniforge3"}),
+    # Its self-test of the marker helper writes a file containing these three.
+    "tests/test_rosetta_session.py": frozenset({"/Users/", "/opt/homebrew", "miniforge3"}),
     # The plan specifying both checks, which quotes the markers they match on.
     "docs/plans/2026-12-08-rosetta-docking-stages.md": frozenset({"/Users/", "miniforge3"}),
-    # This file defines `_MACHINE_PATHS`, so it necessarily contains every marker. Stated plainly
-    # rather than dressed up: for this one file alone the exemption is total, and that is why the
-    # per-marker self-test below exercises the helper on a constructed file instead.
-    "tests/test_repo_docs.py": frozenset(_MACHINE_PATHS),
+    # Defines both marker lists, so it necessarily contains every marker: the one total exemption,
+    # which is why every self-test of those helpers runs on a constructed directory instead.
+    "tests/guards.py": frozenset(MACHINE_PATH_MARKERS),
+    # Its self-tests and docstrings spell these; `/private/tmp/` is the one that shipped.
+    "tests/test_guards.py": frozenset({"/Users/", "/opt/homebrew", "miniforge3", "/private/tmp/"}),
+    # The exemption table itself has to name the markers it exempts, and this file's prose quotes
+    # the shipped `/private/tmp/...` command it was written to catch. Those four and no others: the
+    # five remaining markers appearing here would still fail.
+    "tests/test_repo_docs.py": frozenset({"/Users/", "/opt/homebrew", "miniforge3", "/private/tmp/"}),
 }
-
-
-def _offending_markers(rels, permitted: dict[str, frozenset[str]]) -> dict[str, list[str]]:
-    """Map each file to the markers it contains that it is not permitted to contain.
-
-    Deliberately the same signature and semantics as `test_rosetta_session._offending_markers`,
-    over repository-relative paths rather than `Path`s.
-    """
-    offenders: dict[str, list[str]] = {}
-    for rel in rels:
-        allowed = permitted.get(rel, frozenset())
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        hits = [m for m in _MACHINE_PATHS if m in text and m not in allowed]
-        if hits:
-            offenders[rel] = hits
-    return offenders
 
 # Files whose prose describes the code as it is now. A plan and a design document are dated records
 # of what was decided -- a plan step that says "stages 06 onward do not exist" was true when it was
@@ -277,13 +272,49 @@ def test_the_licence_section_comes_before_the_install_instructions():
     assert README.index(_LICENCE_HEADING) < README.index("\n## Install")
 
 
+# The three `.gitignore` sections that carry the release blockers: no structure, no Rosetta
+# material, no model weights. The patterns under these headings are what the README's absence
+# section must account for, and they are read out of the file rather than restated here -- the
+# previous version of the test below iterated a hardcoded seven-element tuple while its docstring
+# said "driven off the ignore patterns", so `*.ent`, `*.sdf`, `*.mdl`, `*.mol` and `*.safetensors`
+# were all gitignored and all unmentioned, and adding a pattern could not fail it. The other
+# sections (Python, editors, bulk sequence, figures, credentials) are housekeeping, not an absence
+# a reader has to be told how to undo.
+_ACCOUNTABLE_SECTIONS = ("Structures are never source",
+                         "Rosetta ligand definitions are never committed",
+                         "Model weights and checkpoints")
+
+
+def _ignored_patterns(ignore: str, headings: tuple[str, ...]) -> list[str]:
+    """Every glob listed under each of `headings`, up to the next section heading."""
+    sections = re.split(r"^# ─+ (.*?) ─+$", ignore, flags=re.M)
+    by_heading = dict(zip(sections[1::2], sections[2::2]))
+    missing = [h for h in headings if h not in by_heading]
+    assert not missing, f"no such .gitignore section: {missing} (found {list(by_heading)})"
+    return [ln.strip() for h in headings for ln in by_heading[h].splitlines()
+            if ln.strip().startswith("*.")]
+
+
+def test_the_section_reader_finds_the_patterns_and_not_the_comments():
+    """The self-test for the line above: a parser that returned nothing would make the check below
+    pass on a README that accounts for nothing at all."""
+    found = _ignored_patterns((ROOT / ".gitignore").read_text(encoding="utf-8"), _ACCOUNTABLE_SECTIONS)
+    assert {"*.pdb", "*.pdb1", "*.cif", "*.ent", "*.mmcif", "*.params", "*.sdf", "*.mdl", "*.mol",
+            "*.pt", "*.pth", "*.ckpt", "*.safetensors"} == set(found), found
+    assert not any(p.startswith("#") or "never" in p for p in found)
+    # a heading that is not there is a failure, not an empty list quietly passing
+    with pytest.raises(AssertionError, match="no such .gitignore section"):
+        _ignored_patterns("# \u2500\u2500 Structures are never source \u2500\u2500\n*.pdb\n", ("Nope",))
+
+
 def test_the_readme_accounts_for_every_class_of_file_the_gitignore_keeps_out():
     """`.gitignore` is the enforcement; the README is where a reader learns what is missing and how
-    to get it. Driven off the ignore patterns, so adding a new never-committed class without
-    documenting it fails here.
+    to get it. Driven off the ignore patterns of the three sections that carry a release blocker,
+    so adding a new never-committed class without documenting it fails here.
     """
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
-    patterns = ("*.pdb", "*.pdb1", "*.cif", "*.params", "*.pt", "*.pth", "*.ckpt")
+    patterns = tuple(_ignored_patterns(ignore, _ACCOUNTABLE_SECTIONS))
+    assert len(patterns) >= 13, patterns
     for pattern in patterns:
         assert _names_pattern(ignore, pattern), \
             f"{pattern} is no longer gitignored; the README section is stale"
@@ -317,21 +348,6 @@ def test_every_test_module_the_absence_section_names_really_guards_what_it_claim
 
 
 # ── no path from a developer's machine in a committed file ────────────────────
-
-def test_a_permitted_marker_does_not_exempt_the_other_markers(tmp_path, monkeypatch):
-    """The exemption is per marker, not per file. Proven on a constructed file because the one real
-    file whose exemption is total is this one, which defines the marker list.
-    """
-    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
-    (tmp_path / "mod.py").write_text('A = "/Users/"\nB = "miniforge3"\nC = "/opt/homebrew"\n')
-    assert _offending_markers(["mod.py"], {"mod.py": frozenset({"/Users/"})}) == {
-        "mod.py": ["/opt/homebrew", "miniforge3"]}
-    assert _offending_markers(["mod.py"], {}) == {"mod.py": ["/Users/", "/opt/homebrew", "miniforge3"]}
-    assert _offending_markers(["mod.py"], {"mod.py": frozenset(_MACHINE_PATHS)}) == {}
-    # and a file with no marker at all needs no entry
-    (tmp_path / "clean.py").write_text("x = 1\n")
-    assert _offending_markers(["clean.py"], {}) == {}
-
 
 def test_the_sweep_names_an_untracked_stray_as_untracked_and_not_as_a_defect():
     """Item 5 of the review: the safety is kept, but a contributor whose own scratch file trips it
@@ -377,6 +393,102 @@ def test_no_tracked_file_carries_an_absolute_path_from_a_developer_machine():
     clone a local scratch file failing the suite must not read as a defect in the repository.
     """
     swept = _tracked((".md", ".yaml", ".yml", ".py", ".toml", ".txt", ".cfg"))
-    offenders = _offending_markers([r for r in swept if not r.startswith(".superpowers/")],
-                                   _PERMITTED_MARKERS)
+    offenders = offending_markers([r for r in swept if not r.startswith(".superpowers/")],
+                                  _PERMITTED_MARKERS, MACHINE_PATH_MARKERS)
     assert offenders == {}, _sweep_report(offenders, _in_the_index())
+
+
+# ── a config example a reader copies is live documentation, whatever its date ──
+# `_DATED_RECORDS` exempts `docs/design/` and `docs/plans/` from the *absence* claims above, which
+# is right: "stages 06 onward do not exist" was true when it was written. It is wrong for *schema*
+# claims. Section 9 of the design document shipped a `docking:` block whose `promote: true` sat one
+# indent too deep, so `yaml.safe_load` gave `tiers` a fourth key named `promote` and `load_config`
+# would have raised `ConfigError: docking.tiers.promote: expected a mapping, got bool`. It was the
+# second config example in that document the schema rejected -- an earlier draft had
+# `promote: {enabled: true}` -- and the commit that fixed the first one introduced this one. No test
+# could catch either, so this is the guard for the class.
+
+_SCHEMA_CHECKED_DIRS = ("docs/",)
+
+# A document may elide a sub-block and point at the section that spells it out; `tiers: {...}` in
+# section 6 does exactly that, deliberately, and `{...}` is not a tier. Skipped by value, not by
+# key, so eliding a block never exempts the keys around it.
+_ELIDED = ("...", {"...": None}, {Ellipsis: None})
+
+
+def _yaml_blocks(text: str) -> list[str]:
+    return re.findall(r"^```yaml\n(.*?)^```", text, re.M | re.S)
+
+
+def _schema_faults(block: str) -> list[str]:
+    """Every `ConfigError` the mappings in `block` provoke when type-converted.
+
+    Partial by necessity: a documentation block shows the keys it is about, so `_build` on the
+    whole dataclass would fail on every key the block legitimately omits. Each key present is
+    converted against its own declared type instead, which is what catches a value of the wrong
+    shape -- a tier that is a bool, a scalar where a list belongs, an unknown key.
+    """
+    data = yaml.safe_load(block)
+    if not isinstance(data, dict):
+        return []
+    fields = {f.metadata.get("key", f.name): f for f in dataclasses.fields(RegimeConfig)}
+    hints = get_type_hints(RegimeConfig)
+    faults = []
+    for key, value in data.items():
+        if key not in fields:
+            faults.append(f"unknown key: {key}")
+            continue
+        if value in _ELIDED:
+            continue
+        tp = hints[fields[key].name]
+        if dataclasses.is_dataclass(tp) and isinstance(value, dict):
+            # one level deeper, for the same reason: the block shows some of the block's keys
+            sub = {f.metadata.get("key", f.name): f for f in dataclasses.fields(tp)}
+            sub_hints = get_type_hints(tp)
+            for k, v in value.items():
+                if k not in sub:
+                    faults.append(f"unknown key: {key}.{k}")
+                elif v not in _ELIDED:
+                    try:
+                        _convert(sub_hints[sub[k].name], v, f"{key}.{k}")
+                    except ConfigError as e:
+                        faults.append(str(e))
+            continue
+        try:
+            _convert(tp, value, key)
+        except ConfigError as e:
+            faults.append(str(e))
+    return faults
+
+
+def test_every_yaml_block_in_the_documentation_converts_against_the_real_schema():
+    """A block a reader copies must load. Checked against `config.py`'s own converter, not a
+    restatement of it, so the two cannot drift."""
+    docs = [r for r in _tracked((".md", ".yaml", ".yml", ".py", ".toml", ".txt", ".cfg"))
+            if r.endswith(".md") and r.startswith(_SCHEMA_CHECKED_DIRS)]
+    blocks = [(rel, b) for rel in docs
+              for b in _yaml_blocks((ROOT / rel).read_text(encoding="utf-8"))]
+    assert blocks, "no yaml block found in docs/; this check would pass vacuously"
+    checked = {rel for rel, _ in blocks}
+    assert "docs/design/2026-12-08-rosetta-stages-design.md" in checked, checked
+    faults = {f"{rel}: {f}" for rel, block in blocks for f in _schema_faults(block)}
+    assert faults == set(), f"documentation YAML the schema rejects: {sorted(faults)}"
+
+
+def test_the_schema_check_rejects_the_two_blocks_that_actually_shipped():
+    """The non-vacuity counterweight, on the two faults this guard exists for.
+
+    Without it a `_schema_faults` that returned `[]` for everything -- a mis-spelled key map, a
+    swallowed exception -- would leave the test above green on any document at all.
+    """
+    nested_promote = ("docking:\n  tiers:\n    primary:\n      positions: pore\n"
+                      "      ligands: all\n      n_trajectories: 100\n    promote: true\n")
+    assert any("expected a mapping" in f for f in _schema_faults(nested_promote)), nested_promote
+    # the earlier draft's spelling, which the schema never accepted either
+    assert _schema_faults("docking:\n  promote: {enabled: true}\n")
+    # a tier key that does not exist, and a scalar where a list belongs
+    assert _schema_faults("docking:\n  tiers:\n    primary:\n      nonsense: 1\n")
+    assert _schema_faults("pore_positions: 37\n")
+    # and the shipped configs' own shape passes, so the check is not simply rejecting everything
+    assert _schema_faults((ROOT / "configs" / "pdua.yaml").read_text(encoding="utf-8")) == []
+    assert _schema_faults("docking:\n  tiers: {...}\n  promote: true\n") == []

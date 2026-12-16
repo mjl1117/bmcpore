@@ -96,9 +96,10 @@ would promote on any difference at all and the decision would rest on nothing. P
 therefore refused on a degenerate spread unless ``allow_promotion_on_degenerate_spread=True`` is
 passed; the name says exactly what it permits. Either way ``StageResult.meta["promotion"]`` records
 the spread, whether it was degenerate, and whether the refusal fired, keyed by
-:func:`promotion_key` on ``(position, site)`` — on the pair, because this is decided per screen tier
-and a position screened at two sites would otherwise have one decision overwrite the other, which
-for a fired refusal means silently dropping the very thing the guard exists to surface.
+:func:`promotion_key` on ``(position, site)``. The pair is kept for symmetry with ``_KEY``, whose
+site field *is* load-bearing, and because :func:`screen_tiers` could be widened; today every screen
+it returns is at the primary tier's own site, so a position cannot be screened at two and the pair
+cannot collide.
 
 Contacts, and what a zero-contact funnel row means
 --------------------------------------------------
@@ -462,14 +463,17 @@ def _jobs(cfg: RegimeConfig, variants: list[tuple[int, str, str]], plans: dict) 
     jobs: list[DockJob] = []
     for name, plan in plans.items():
         ligands = _ligands_of(cfg, cfg.docking.tiers[name])
-        # The plan's site, which assign_tiers already resolved. `tier_sites` is the same resolution
-        # exposed for a caller holding only a config, and a test pins the two together.
-        for site in [plan.site]:
-            for pos in plan.positions:
-                for _, ref, mut in by_position.get(pos, []):
-                    for ligand in ligands:
-                        jobs.append(DockJob(pos, ref, mut, ligand, site, name, False,
-                                            plan.n_trajectories))
+        # The plan's one site, which assign_tiers already resolved. `tier_sites` is the same
+        # resolution exposed for a caller holding only a config, and a test pins the two together.
+        # One site per tier, never a list: a per-tier list of sites would make every site on a tier
+        # share that tier's trajectory budget, which is the whole reason the unconstrained search is
+        # a tier of its own (design 5.3).
+        site = plan.site
+        for pos in plan.positions:
+            for _, ref, mut in by_position.get(pos, []):
+                for ligand in ligands:
+                    jobs.append(DockJob(pos, ref, mut, ligand, site, name, False,
+                                        plan.n_trajectories))
     return jobs
 
 
@@ -745,8 +749,11 @@ def check_apertures(rows: list[dict]) -> None:
 def promotion_key(position: int, site: str) -> str:
     """The key a promotion decision is reported under: ``"55@pore"``.
 
-    A pair, because the decision belongs to a position **as screened at one site**. JSON object keys
-    are strings, so the pair is spelled rather than tupled.
+    A pair, because the decision belongs to a position **as screened at one site**. It cannot
+    currently collide on the position alone: :func:`screen_tiers` returns only tiers at the primary
+    tier's site, so every screen in one run shares one site. The site is kept for symmetry with
+    ``_KEY``, where it is load-bearing, and because widening ``screen_tiers`` must not silently turn
+    two decisions into one. JSON object keys are strings, so the pair is spelled rather than tupled.
     """
     return f"{position}@{site}"
 
@@ -1026,8 +1033,14 @@ def run(cfg: RegimeConfig, io: StageIO, scope: str | None = None, *,
                              "n_rows": len(table), "n_promoted_rows": len(promoted_jobs),
                              "promotion": promotion, "selected": selected,
                              "n_contacts_without_interface": len(disagreeing),
-                             **({} if math.isnan(wt_diameter)
-                                else {"wild_type_pore_diameter": wt_diameter}),
+                             # None, not omitted, when the aperture could not be measured: this
+                             # project represents "no data" rather than dropping the field, and a
+                             # consumer of `meta` could not otherwise tell "not measured" from an
+                             # older version of the stage. The same convention
+                             # `_promotion_decision` uses for a NaN spread. NaN is not JSON, so the
+                             # NaN becomes None here rather than travelling as one.
+                             "wild_type_pore_diameter":
+                                 None if math.isnan(wt_diameter) else wt_diameter,
                              "dry_run": False, "would_run": True, "rerun_reason": reason, **absent})
 
 
@@ -1093,11 +1106,13 @@ def _promote(cfg, io, plans, tier_ligands, variants, done, rows, docked,
                 decision = _promotion_decision(wt_dg, per_ligand, spread, allow_degenerate)
                 decision["tier"] = name
                 decision["site"] = site
-                # Keyed on (position, site), not on position: this loop runs per tier, and a position
-                # screened at two sites would otherwise have one decision overwrite the other -- which
-                # for a `refused_for_degenerate_spread: True` means silently dropping the refusal the
-                # guard exists to make visible. `assign_tiers` keeps positions disjoint within a site,
-                # so (position, site) is unique.
+                # Keyed on (position, site), not on position. The site cannot vary within this
+                # loop today -- `screen_tiers` returns only tiers at the primary tier's site -- so the
+                # pair is not what makes the key unique; `assign_tiers` keeping positions disjoint
+                # within a site is. The site is in the key so that widening `screen_tiers` cannot
+                # silently make one decision overwrite another, which for a
+                # `refused_for_degenerate_spread: True` would drop the refusal the guard exists to
+                # make visible.
                 promotion[promotion_key(pos, site)] = decision
                 if decision["promoted"]:
                     jobs.extend(

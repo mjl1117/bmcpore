@@ -339,6 +339,28 @@ def test_scoring_initialises_the_session_with_the_protocol_it_is_about_to_use(mo
     assert len(seen) == 1 and seen[0] is PROTOCOL
 
 
+@pytest.mark.parametrize("given", ["q", "Q"])
+def test_a_lower_case_code_reaches_the_protocol_upper_cased(monkeypatch, given):
+    """The normalisation, observed where it matters: what the protocol is actually asked for.
+
+    ``test_a_lower_case_single_letter_is_accepted_past_the_guard`` above stops at ``init_session``,
+    so it says only that the guard admits ``"q"``. It would still pass if ``score_variant`` handed
+    the raw value on, and a lower-case code reaching ``_task_factory`` is not a canonical
+    ``RestrictAbsentCanonicalAASRLT`` input. Both cases are parametrized so the assertion is on
+    the value received and not on the pair being equal.
+    """
+    monkeypatch.setattr(variants, "init_session", lambda p: None)
+    received = {}
+
+    def capture(**kwargs):
+        received.update(kwargs)
+        return VariantScore(total=0.0, fa_rep=0.0, trials=(0.0,))
+
+    monkeypatch.setattr(variants, "_run_protocol", capture)
+    score_variant(_NumberedPose("AB", 10), 4, given, ["A", "B"], PROTOCOL)
+    assert received["target_aa"] == "Q"
+
+
 # --------------------------------------------------------------------------------------------
 # Needs PyRosetta.
 # --------------------------------------------------------------------------------------------

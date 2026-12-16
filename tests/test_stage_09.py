@@ -666,6 +666,28 @@ def test_the_wild_type_reference_aperture_is_in_the_table_whether_or_not_promoti
     assert [c[0] for c in world.geometry.calls].count("prepared") == 1
 
 
+def test_an_unmeasurable_wild_type_aperture_is_reported_as_no_data_not_dropped(world):
+    """NaN means "no data" and this project represents it rather than omitting it.
+
+    The field used to vanish from `meta` when the aperture came back NaN, which left a consumer
+    unable to tell "not measured" from an older version of the stage that never wrote the key. The
+    key is now always present and carries `None`, the same convention `_promotion_decision` uses for
+    a NaN spread; `None` and not the NaN itself because `meta` is written to JSON, which has no NaN.
+
+    Asserted against the measured case above, not alone: a stage that reported `None` always would
+    satisfy this test and fail that one.
+    """
+    world.geometry.value[s09.WILDTYPE_POSITION] = float("nan")
+    meta = world.run().meta
+    assert "wild_type_pore_diameter" in meta
+    assert meta["wild_type_pore_diameter"] is None
+    # the rest of the run is unaffected: one unmeasurable field, not a failed stage
+    assert meta["n_rows"] > 0 and meta["would_run"]
+    # and the geometry table carries the reference row with an empty cell, not a 0.0
+    reference = geometry(world).iloc[0]
+    assert reference["residue_num"] == s09.WILDTYPE_POSITION and pd.isna(reference["pore_diameter"])
+
+
 def test_nothing_measurable_at_all_is_a_fault_rather_than_a_table_of_empty_fields(world):
     """One NaN aperture is a variant with no data; every aperture NaN is the lining never resolved.
 

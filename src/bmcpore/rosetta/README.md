@@ -1,8 +1,13 @@
 # src/bmcpore/rosetta/
 
-The scoring protocol that every Rosetta scoring call is parameterised by, and the modules that score
-variants and dock ligands with it. Only `protocol.py` and `geometry.py` are pure; `session.py` imports PyRosetta lazily, so it loads without it but cannot do its work. The others import
-PyRosetta, which is licensed and absent from CI, so the tests that need it cannot run there.
+The scoring protocol that every Rosetta scoring call is parameterised by, and the modules that
+score variants and dock ligands with it. `__init__.py`, `protocol.py` and `geometry.py` are pure.
+The rest reach PyRosetta, but **every module here imports with no licence present** -- PyRosetta is
+imported lazily, inside the functions that use it -- so each of them loads on a machine without a
+licence and fails only when asked to do the work. `tests/test_rosetta_session.py`,
+`tests/test_rosetta_variants.py` and `tests/test_rosetta_docking.py` each assert it for their own
+module. PyRosetta is licensed and absent from CI, so the tests that need a real install are marked
+`rosetta` and deselected from the default run (see `docs/testing.md`).
 
 | File | Holds | Touches PyRosetta |
 |---|---|---|
